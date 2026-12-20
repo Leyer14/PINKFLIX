@@ -259,10 +259,14 @@ private object Catalog {
     }
 
     private fun archiveSearch(term: String, series: Boolean): List<Film> {
-        val kind = if (series) "(subject:television OR subject:episode OR subject:\"TV series\")" else "(mediatype:movies)"
-        val q = "mediatype:movies AND " + if (series) kind else "(collection:feature_films OR collection:classic_cinema OR subject:film OR subject:movie)"
-        val full = if (term.isBlank()) q else q + " AND (title:\"" + term.replace("\"", "").trim() + "\" OR description:\"" + term.replace("\"", "").trim() + "\")"
-        val endpoint = "https://archive.org/advancedsearch.php?q=" + enc(full) + "&fl[]=identifier,title,description,year,creator,licenseurl,rights&rows=40&page=1&output=json&sort[]=downloads+desc"
+        val q = if (series) {
+            "mediatype:movies AND (subject:television OR subject:episode OR subject:\"TV series\")"
+        } else {
+            "mediatype:movies"
+        }
+        val safeTerm = term.replace("\"", "").trim()
+        val full = if (safeTerm.isBlank()) q else q + " AND (title:\"" + safeTerm + "\" OR description:\"" + safeTerm + "\" OR subject:\"" + safeTerm + "\")"
+        val endpoint = "https://archive.org/advancedsearch.php?q=" + enc(full) + "&fl[]=identifier,title,description,year,creator,licenseurl,rights&rows=80&page=1&output=json&sort[]=downloads+desc"
         val docs = request(URL(endpoint)).getJSONObject("response").getJSONArray("docs")
         return (0 until docs.length()).mapNotNull { i ->
             val d = docs.optJSONObject(i) ?: return@mapNotNull null
