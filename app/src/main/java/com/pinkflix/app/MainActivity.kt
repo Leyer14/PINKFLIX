@@ -14,6 +14,7 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -95,10 +96,16 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
             val img = a.selectFirst("img") ?: a.parent()?.selectFirst("img")
             val title = (a.attr("title").ifBlank { img?.attr("alt").orEmpty() }
                 .ifBlank { a.text() }).trim()
-            val poster = img?.let {
-                listOf("data-src", "data-original", "src").firstNotNullOfOrNull { key ->
-                    it.attr(key).takeIf { value -> value.isNotBlank() }
-                }?.let { value -> it.absUrl(if (it.hasAttr("data-src") && value == it.attr("data-src")) "data-src" else "src").ifBlank { value } }
+            val poster = img?.let { image ->
+                val raw = listOf("data-src", "data-original", "src").firstNotNullOfOrNull { key ->
+                    image.attr(key).takeIf { value -> value.isNotBlank() }
+                }.orEmpty()
+                when {
+                    raw.startsWith("http") -> raw
+                    raw.startsWith("//") -> "https:$raw"
+                    raw.isNotBlank() -> LORD_FILM + raw.trimStart('/')
+                    else -> ""
+                }
             }.orEmpty()
             if (title.length < 2 || title.length > 130) continue
             if (title.lowercase() in listOf("войти", "регистрация", "главная", "контакты", "правообладателям")) continue
@@ -110,6 +117,7 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
 }
 
 class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalFoundationApi::class)
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
