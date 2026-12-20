@@ -232,10 +232,19 @@ class MainActivity : ComponentActivity() {
                 playerUrl = null
                 playerError = null
                 playerLoading = true
-                // Keep the original film page as playback context. Extracting the iframe
-                // into a fresh WebView drops provider cookies/session and often breaks playback.
-                playerUrl = film.url
-                playerLoading = false
+                try {
+                    // Open only the provider embed, never the full film page.
+                    val embedUrl = resolvePlayerUrl(film.url)
+                    if (embedUrl.isNullOrBlank()) {
+                        playerError = "На странице не найден адрес встроенного видеоплеера. Попробуйте другой материал."
+                    } else {
+                        playerUrl = embedUrl
+                    }
+                } catch (_: Exception) {
+                    playerError = "Не удалось определить адрес видеоплеера. Попробуйте другой материал."
+                } finally {
+                    playerLoading = false
+                }
             }
             BackHandler(enabled = selected != null) { selected = null }
 
@@ -392,7 +401,7 @@ class MainActivity : ComponentActivity() {
                                                         return request.url.scheme !in listOf("http", "https")
                                                     }
                                                 }
-                                                loadUrl(playerUrl!!)
+                                                loadUrl(playerUrl!!, mapOf("Referer" to film.url))
                                             }
                                         },
                                         update = { view ->
@@ -411,7 +420,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Spacer(Modifier.height(16.dp))
                             Text("ПРИЯТНОГО ПРОСМОТРА", color = Pink, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                            Text("Видеоплеер встроен в экран приложения. Чтобы вернуться к каталогу, нажмите стрелку назад.",
+                            Text("В приложении открывается встроенный плеер источника, без страницы каталога сайта. Чтобы вернуться к каталогу, нажмите стрелку назад.",
                                 color = Soft, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                         }
                     }
