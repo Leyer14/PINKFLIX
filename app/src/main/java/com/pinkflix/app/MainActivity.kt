@@ -66,6 +66,63 @@ private val blockedAdHosts = listOf(
     "adsterra.com", "exoclick.com", "trafficjunky.net", " yandex.ru/ads"
 )
 
+private const val PLAYER_ONLY_SCRIPT = """
+(function () {
+  if (window.__pinkflixPlayerIsolationInstalled) return;
+  window.__pinkflixPlayerIsolationInstalled = true;
+  var adPattern = /(doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|popcash|propellerads|adsterra|exoclick|trafficjunky)/i;
+  function isolatePlayer() {
+    var nodes = Array.prototype.slice.call(document.querySelectorAll('video, iframe'));
+    var candidates = nodes.filter(function (el) {
+      var src = el.getAttribute('src') || el.getAttribute('data-src') || '';
+      if (adPattern.test(src)) return false;
+      var r = el.getBoundingClientRect();
+      return (r.width > 180 && r.height > 90) || parseInt(el.getAttribute('width') || '0', 10) > 180;
+    });
+    if (!candidates.length) return false;
+    candidates.sort(function (a, b) {
+      var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
+      return (br.width * br.height) - (ar.width * ar.height);
+    });
+    var target = candidates[0], node = target;
+    while (node && node !== document.body) {
+      var parent = node.parentElement;
+      if (!parent) break;
+      Array.prototype.forEach.call(parent.children, function (sibling) {
+        if (sibling !== node) sibling.style.setProperty('display', 'none', 'important');
+      });
+      node.style.setProperty('display', 'block', 'important');
+      node.style.setProperty('visibility', 'visible', 'important');
+      node.style.setProperty('opacity', '1', 'important');
+      node.style.setProperty('width', '100%', 'important');
+      node.style.setProperty('max-width', '100%', 'important');
+      node.style.setProperty('height', 'auto', 'important');
+      node.style.setProperty('min-height', '0', 'important');
+      node.style.setProperty('margin', '0', 'important');
+      node.style.setProperty('padding', '0', 'important');
+      node = parent;
+    }
+    document.documentElement.style.cssText = 'background:#000!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;';
+    document.body.style.cssText = 'background:#000!important;color:#fff!important;margin:0!important;padding:0!important;width:100%!important;min-height:100%!important;overflow:hidden!important;';
+    target.style.setProperty('display', 'block', 'important');
+    target.style.setProperty('width', '100%', 'important');
+    target.style.setProperty('height', '100%', 'important');
+    target.style.setProperty('min-height', '220px', 'important');
+    target.style.setProperty('border', '0', 'important');
+    return true;
+  }
+  var attempts = 0;
+  var timer = setInterval(function () {
+    attempts++;
+    if (isolatePlayer() || attempts > 30) clearInterval(timer);
+  }, 500);
+  var observer = new MutationObserver(function () { isolatePlayer(); });
+  observer.observe(document.documentElement, {childList:true, subtree:true, attributes:true, attributeFilter:['src','data-src','class','style']});
+  setTimeout(function () { observer.disconnect(); }, 60000);
+  isolatePlayer();
+})();
+"""
+
 private fun isAdUrl(url: String): Boolean {
     val lower = url.lowercase()
     return blockedAdHosts.any { it.trim() in lower } ||
@@ -185,14 +242,10 @@ class MainActivity : ComponentActivity() {
                 playerUrl = null
                 playerError = null
                 playerLoading = true
-                try {
-                    playerUrl = resolvePlayerUrl(film.url)
-                    if (playerUrl == null) playerError = "Встроенный видеоплеер для этого материала не найден."
-                } catch (e: Exception) {
-                    playerError = "Не удалось загрузить видеоплеер. Попробуйте позже."
-                } finally {
-                    playerLoading = false
-                }
+                // Keep the original film page as playback context. Extracting the iframe
+                // into a fresh WebView drops provider cookies/session and often breaks playback.
+                playerUrl = film.url
+                playerLoading = false
             }
             BackHandler(enabled = selected != null) { selected = null }
 
@@ -326,6 +379,8 @@ class MainActivity : ComponentActivity() {
                                             WebView(context).apply {
                                                 settings.javaScriptEnabled = true
                                                 settings.domStorageEnabled = true
+                                                settings.databaseEnabled = true
+                                                settings.userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                                                 settings.loadsImagesAutomatically = true
                                                 settings.mediaPlaybackRequiresUserGesture = false
                                                 settings.javaScriptCanOpenWindowsAutomatically = false
@@ -335,6 +390,10 @@ class MainActivity : ComponentActivity() {
                                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                                 webChromeClient = WebChromeClient()
                                                 webViewClient = object : WebViewClient() {
+                                                    override fun onPageFinished(view: WebView, url: String) {
+                                                        super.onPageFinished(view, url)
+                                                        view.evaluateJavascript(PLAYER_ONLY_SCRIPT, null)
+                                                    }
                                                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                                         return if (isAdUrl(request.url.toString())) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                                         else super.shouldInterceptRequest(view, request)
@@ -343,13 +402,13 @@ class MainActivity : ComponentActivity() {
                                                         return request.url.scheme !in listOf("http", "https")
                                                     }
                                                 }
-                                                loadUrl(playerUrl!!, mapOf("Referer" to film.url))
+                                                loadUrl(playerUrl!!)
                                             }
                                         },
                                         update = { view ->
                                             if (view.tag != playerUrl) {
                                                 view.tag = playerUrl
-                                                view.loadUrl(playerUrl!!, mapOf("Referer" to film.url))
+                                                view.loadUrl(playerUrl!!)
                                             }
                                         }
                                     )
