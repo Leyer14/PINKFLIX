@@ -270,13 +270,16 @@ private object Catalog {
         val full = if (safeTerm.isBlank()) q else q + " AND (title:\"" + safeTerm + "\" OR description:\"" + safeTerm + "\" OR subject:\"" + safeTerm + "\")"
         val endpoint = "https://archive.org/advancedsearch.php?q=" + enc(full) + "&fl[]=identifier,title,description,year,creator,licenseurl,rights&rows=80&page=1&output=json&sort[]=downloads+desc"
         val docs = request(URL(endpoint)).getJSONObject("response").getJSONArray("docs")
-        return (0 until docs.length()).mapNotNull { i ->
+        return (0 until minOf(docs.length(), 18)).mapNotNull { i ->
             val d = docs.optJSONObject(i) ?: return@mapNotNull null
             val id = d.optString("identifier")
-            if (id.isBlank()) null else Film(
+            if (id.isBlank()) return@mapNotNull null
+            val streamUrl = runCatching { archiveStream(id) }.getOrNull() ?: return@mapNotNull null
+            Film(
                 "ia:" + id, d.optString("title", "Без названия"), d.optString("year"),
                 clean(d.opt("description")), clean(d.opt("creator")), "Internet Archive",
                 "https://archive.org/details/" + id,
+                directUrl = streamUrl,
                 license = d.optString("licenseurl").ifBlank { d.optString("rights") }
             )
         }
