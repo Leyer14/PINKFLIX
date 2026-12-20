@@ -337,6 +337,8 @@ private object Catalog {
             if (!direct.substringBefore("?").matches(Regex("(?i).*\\.(mp4|webm|ogv|ogg)$"))) continue
             val meta = info.optJSONObject("extmetadata")
             val license = meta?.optJSONObject("LicenseShortName")?.optString("value").orEmpty()
+            val licenseText = license.lowercase()
+            if (!(licenseText.contains("cc") || licenseText.contains("public domain") || licenseText.contains("public-domain"))) continue
             val descriptionUrl = info.optString("descriptionurl")
             out.add(Film(
                 "commons:" + p.optString("pageid"), title.removePrefix("File:"),
