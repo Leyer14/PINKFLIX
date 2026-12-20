@@ -253,9 +253,11 @@ private object Catalog {
         val jobs = listOf(
             runCatching { archiveSearch(term, series) }.getOrDefault(emptyList()),
             runCatching { locSearch(term) }.getOrDefault(emptyList()),
-            runCatching { commonsSearch(term) }.getOrDefault(emptyList())
+            runCatching { commonsSearch(term) }.getOrDefault(emptyList()),
+            runCatching { peerTubeSearch(term) }.getOrDefault(emptyList())
         ).flatten()
-        return jobs.distinctBy { it.id }.sortedWith(compareBy<Film> { if (term.isBlank()) 0 else if (it.title.contains(term, true)) 0 else 1 }.thenBy { it.title.lowercase() })
+        return jobs.filter { it.directUrl.isNotBlank() }.distinctBy { it.id }
+            .sortedWith(compareBy<Film> { if (term.isBlank()) 0 else if (it.title.contains(term, true)) 0 else 1 }.thenBy { it.title.lowercase() })
     }
 
     private fun archiveSearch(term: String, series: Boolean): List<Film> {
