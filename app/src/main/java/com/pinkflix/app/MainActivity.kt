@@ -345,6 +345,30 @@ private object Catalog {
         return out
     }
 
+    private fun peerTubeSearch(term: String): List<Film> {
+        if (term.isBlank()) return emptyList()
+        val endpoint = "https://peertube2.cpy.re/api/v1/search/videos?search=" + enc(term) + "&count=30&sort=-views"
+        val data = request(URL(endpoint)).optJSONArray("data") ?: return emptyList()
+        return (0 until data.length()).mapNotNull { i ->
+            val v = data.optJSONObject(i) ?: return@mapNotNull null
+            val privacy = v.optJSONObject("privacy")?.optInt("id", -1) ?: v.optInt("privacy", -1)
+            val state = v.optJSONObject("state")?.optInt("id", -1) ?: v.optInt("state", -1)
+            val licence = v.optJSONObject("licence")?.optInt("id", -1) ?: v.optInt("licence", -1)
+            if (privacy != 1 || state != 1 || licence !in setOf(1, 2, 7)) return@mapNotNull null
+            val hls = v.optJSONArray("streamingPlaylists")?.optJSONObject(0)?.optString("playlistUrl").orEmpty()
+            val file = v.optJSONArray("files")?.optJSONObject(0)?.optString("fileUrl").orEmpty()
+            val direct = hls.ifBlank { file }
+            if (!direct.startsWith("https://")) return@mapNotNull null
+            val host = v.optJSONObject("channel")?.optString("host") ?: v.optJSONObject("account")?.optString("host").orEmpty()
+            val page = v.optString("url").ifBlank { "https://" + host + "/videos/watch/" + v.optString("uuid") }
+            val thumb = v.optJSONArray("thumbnails")?.optJSONObject(0)?.optString("fileUrl").orEmpty().ifBlank { v.optString("thumbnailPath") }
+            val image = if (thumb.startsWith("/")) "https://" + host + thumb else thumb
+            Film("pt:" + v.optString("uuid"), v.optString("name", "Видео"), v.optString("publishedAt").take(4),
+                clean(v.optString("description")), v.optJSONObject("account")?.optString("displayName").orEmpty(),
+                "PeerTube", page, imageUrl = image, directUrl = direct,
+                license = v.optJSONObject("licence")?.optString("label").orEmpty())
+        }
+    }
     fun archiveStream(id: String): String? {
         val json = request(URL("https://archive.org/metadata/" + enc(id)))
         val metadata = json.optJSONObject("metadata") ?: return null
