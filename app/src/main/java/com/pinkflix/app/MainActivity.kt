@@ -281,19 +281,40 @@ private object Catalog {
     }
 
     private fun locSearch(term: String): List<Film> {
-        val q = if (term.isBlank()) "silent film" else term
-        val endpoint = "https://www.loc.gov/film-and-videos/?q=" + enc(q) + "&fo=json&c=30"
+        if (term.isBlank()) return emptyList()
+        val endpoint = "https://www.loc.gov/film-and-videos/?q=" + enc(term) + "&fo=json&c=12"
         val results = request(URL(endpoint)).optJSONArray("results") ?: return emptyList()
         return (0 until results.length()).mapNotNull { i ->
             val d = results.optJSONObject(i) ?: return@mapNotNull null
-            val page = d.optString("id")
+            val page = d.optString("id").replace("http://", "https://")
             val title = d.optString("title")
-            if (page.isBlank() || title.isBlank()) null else Film(
-                "loc:" + page, title, d.optString("date"), clean(d.opt("description")),
+            if (page.isBlank() || title.isBlank()) return@mapNotNull null
+            val detail = runCatching { request(URL(page.trimEnd('/') + "/?fo=json")) }.getOrNull() ?: return@mapNotNull null
+            if (detail.optJSONObject("item")?.optBoolean("access_restricted", false) == true) return@mapNotNull null
+            val direct = findLocVideo(detail) ?: return@mapNotNull null
+            Film("loc:" + page, title, d.optString("date"), clean(d.opt("description")),
                 clean(d.opt("contributor")), "Library of Congress", page,
-                imageUrl = d.optString("image")
-            )
+                imageUrl = d.optString("image"), directUrl = direct)
         }
+    }
+
+    private fun findLocVideo(root: JSONObject): String? {
+        fun scan(value: Any?): String? {
+            when (value) {
+                is JSONObject -> {
+                    if (!value.optBoolean("rights_restricted", false) && !value.optBoolean("download_restricted", false)) {
+                        val mime = value.optString("mimetype").lowercase()
+                        val direct = value.optString("video_stream").ifBlank { value.optString("video").ifBlank { value.optString("url") } }
+                        if (direct.startsWith("https://") && (mime.startsWith("video/") || direct.substringBefore("?").matches(Regex("(?i).*\\.(mp4|m4v|mov|webm|m3u8|mpeg)$")))) return direct
+                    }
+                    val keys = value.keys()
+                    while (keys.hasNext()) { val found = scan(value.opt(keys.next())); if (found != null) return found }
+                }
+                is org.json.JSONArray -> for (i in 0 until value.length()) { val found = scan(value.opt(i)); if (found != null) return found }
+            }
+            return null
+        }
+        return scan(root.opt("resources")) ?: scan(root.opt("resource"))
     }
 
     private fun commonsSearch(term: String): List<Film> {
