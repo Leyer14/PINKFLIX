@@ -116,6 +116,36 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
     found.values.toList()
 }
 
+
+private suspend fun resolvePlayerUrl(filmUrl: String): String? = withContext(Dispatchers.IO) {
+    val doc = Jsoup.connect(filmUrl)
+        .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+        .referrer(LORD_FILM)
+        .timeout(20000)
+        .followRedirects(true)
+        .get()
+
+    val selectors = listOf(
+        "iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]",
+        "video source[src]", "video[src]"
+    )
+    val candidates = mutableListOf<String>()
+    for (selector in selectors) {
+        for (element in doc.select(selector)) {
+            val raw = listOf("src", "data-src", "data-lazy-src")
+                .firstNotNullOfOrNull { key -> element.attr(key).takeIf { it.isNotBlank() } }
+                ?: continue
+            val absolute = element.absUrl(if (element.hasAttr("src")) "src" else
+                if (element.hasAttr("data-src")) "data-src" else "data-lazy-src")
+                .ifBlank { runCatching { Uri.parse(filmUrl).resolve(raw).toString() }.getOrDefault("") }
+            if (absolute.startsWith("https://") || absolute.startsWith("http://")) {
+                if (!isAdUrl(absolute)) candidates.add(absolute)
+            }
+        }
+    }
+    candidates.firstOrNull()
+}
+
 class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @SuppressLint("SetJavaScriptEnabled")
@@ -125,6 +155,9 @@ class MainActivity : ComponentActivity() {
             var query by remember { mutableStateOf("") }
             var films by remember { mutableStateOf<List<Film>>(emptyList()) }
             var selected by remember { mutableStateOf<Film?>(null) }
+            var playerUrl by remember { mutableStateOf<String?>(null) }
+            var playerLoading by remember { mutableStateOf(false) }
+            var playerError by remember { mutableStateOf<String?>(null) }
             var loading by remember { mutableStateOf(false) }
             var error by remember { mutableStateOf<String?>(null) }
             var reloadKey by remember { mutableIntStateOf(0) }
@@ -147,6 +180,20 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) { refresh("") }
+            LaunchedEffect(selected?.url) {
+                val film = selected ?: return@LaunchedEffect
+                playerUrl = null
+                playerError = null
+                playerLoading = true
+                try {
+                    playerUrl = resolvePlayerUrl(film.url)
+                    if (playerUrl == null) playerError = "Встроенный видеоплеер для этого материала не найден."
+                } catch (e: Exception) {
+                    playerError = "Не удалось загрузить видеоплеер. Попробуйте позже."
+                } finally {
+                    playerLoading = false
+                }
+            }
             BackHandler(enabled = selected != null) { selected = null }
 
             MaterialTheme(colorScheme = darkColorScheme(
@@ -254,9 +301,77 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     } else {
-                        Text(selected!!.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
+                        val film = selected!!
+                        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
+                                if (film.poster.isNotBlank()) {
+                                    AsyncImage(model = film.poster, contentDescription = film.title,
+                                        modifier = Modifier.size(width = 76.dp, height = 108.dp).clip(RoundedCornerShape(12.dp)))
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(film.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("СМОТРИТЕ В PINKFLIX", color = Pink, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp)).background(Color.Black),
+                                contentAlignment = Alignment.Center) {
+                                when {
+                                    playerLoading -> CircularProgressIndicator(color = Pink)
+                                    playerUrl != null -> AndroidView(
+                                        modifier = Modifier.fillMaxSize(),
+                                        factory = { context ->
+                                            WebView(context).apply {
+                                                settings.javaScriptEnabled = true
+                                                settings.domStorageEnabled = true
+                                                settings.loadsImagesAutomatically = true
+                                                settings.mediaPlaybackRequiresUserGesture = false
+                                                settings.javaScriptCanOpenWindowsAutomatically = false
+                                                settings.setSupportMultipleWindows(false)
+                                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                                CookieManager.getInstance().setAcceptCookie(true)
+                                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                                webChromeClient = WebChromeClient()
+                                                webViewClient = object : WebViewClient() {
+                                                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                                        return if (isAdUrl(request.url.toString())) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                                        else super.shouldInterceptRequest(view, request)
+                                                    }
+                                                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                                        return request.url.scheme !in listOf("http", "https")
+                                                    }
+                                                }
+                                                loadUrl(playerUrl!!, mapOf("Referer" to film.url))
+                                            }
+                                        },
+                                        update = { view ->
+                                            if (view.tag != playerUrl) {
+                                                view.tag = playerUrl
+                                                view.loadUrl(playerUrl!!, mapOf("Referer" to film.url))
+                                            }
+                                        }
+                                    )
+                                    else -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(22.dp)) {
+                                        Icon(Icons.Default.PlayArrow, null, tint = Pink, modifier = Modifier.size(42.dp))
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(playerError ?: "Плеер пока недоступен", color = Soft, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Text("ПРИЯТНОГО ПРОСМОТРА", color = Pink, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                            Text("Видеоплеер встроен в экран приложения. Чтобы вернуться к каталогу, нажмите стрелку назад.",
+                                color = Soft, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
                             factory = { context ->
                                 WebView(context).apply {
                                     settings.javaScriptEnabled = true
