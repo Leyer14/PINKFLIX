@@ -391,7 +391,8 @@ class MainActivity : ComponentActivity() {
                                                 webViewClient = object : WebViewClient() {
                                                     override fun onPageFinished(view: WebView, url: String) {
                                                         super.onPageFinished(view, url)
-                                                        view.evaluateJavascript(PLAYER_ONLY_SCRIPT, null)
+                                                        // This WebView already loads the extracted provider player URL.
+                                                        // Do not rewrite the provider DOM: it can break the real controls.
                                                     }
                                                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                                         return if (isAdUrl(request.url.toString())) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
