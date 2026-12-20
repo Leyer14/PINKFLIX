@@ -70,7 +70,7 @@ private const val PLAYER_ONLY_SCRIPT = """
 (function () {
   if (window.__pinkflixPlayerIsolationInstalled) return;
   window.__pinkflixPlayerIsolationInstalled = true;
-  var adPattern = /(doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|popcash|propellerads|adsterra|exoclick|trafficjunky|banner|\\/ads?\\/)/i;
+  var adPattern = /(doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|popcash|propellerads|adsterra|exoclick|trafficjunky|banner|adserver|ads-)/i;
   var playerPattern = /(player|embed|video|serial|film|cdn|stream|kodik|alloha|collaps|videocdn|hdvb|bazon|iframe)/i;
   function srcOf(el) {
     return el.getAttribute('src') || el.getAttribute('data-src') ||
