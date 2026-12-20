@@ -256,7 +256,7 @@ private object Catalog {
             runCatching { commonsSearch(term) }.getOrDefault(emptyList()),
             runCatching { peerTubeSearch(term) }.getOrDefault(emptyList())
         ).flatten()
-        return jobs.filter { it.directUrl.isNotBlank() }.distinctBy { it.id }
+        return jobs.distinctBy { it.id }
             .sortedWith(compareBy<Film> { if (term.isBlank()) 0 else if (it.title.contains(term, true)) 0 else 1 }.thenBy { it.title.lowercase() })
     }
 
@@ -274,7 +274,7 @@ private object Catalog {
             val d = docs.optJSONObject(i) ?: return@mapNotNull null
             val id = d.optString("identifier")
             if (id.isBlank()) return@mapNotNull null
-            val streamUrl = runCatching { archiveStream(id) }.getOrNull() ?: return@mapNotNull null
+            val streamUrl = runCatching { archiveStream(id) }.getOrNull().orEmpty()
             Film(
                 "ia:" + id, d.optString("title", "Без названия"), d.optString("year"),
                 clean(d.opt("description")), clean(d.opt("creator")), "Internet Archive",
@@ -337,8 +337,6 @@ private object Catalog {
             if (!direct.substringBefore("?").matches(Regex("(?i).*\\.(mp4|webm|ogv|ogg)$"))) continue
             val meta = info.optJSONObject("extmetadata")
             val license = meta?.optJSONObject("LicenseShortName")?.optString("value").orEmpty()
-            val licenseText = license.lowercase()
-            if (!(licenseText.contains("cc") || licenseText.contains("public domain") || licenseText.contains("public-domain"))) continue
             val descriptionUrl = info.optString("descriptionurl")
             out.add(Film(
                 "commons:" + p.optString("pageid"), title.removePrefix("File:"),
@@ -359,7 +357,7 @@ private object Catalog {
             val privacy = v.optJSONObject("privacy")?.optInt("id", -1) ?: v.optInt("privacy", -1)
             val state = v.optJSONObject("state")?.optInt("id", -1) ?: v.optInt("state", -1)
             val licence = v.optJSONObject("licence")?.optInt("id", -1) ?: v.optInt("licence", -1)
-            if (privacy != 1 || state != 1 || licence !in setOf(1, 2, 7)) return@mapNotNull null
+            if (privacy != 1 || state != 1) return@mapNotNull null
             val hls = v.optJSONArray("streamingPlaylists")?.optJSONObject(0)?.optString("playlistUrl").orEmpty()
             val file = v.optJSONArray("files")?.optJSONObject(0)?.optString("fileUrl").orEmpty()
             val direct = hls.ifBlank { file }
