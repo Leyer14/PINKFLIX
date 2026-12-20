@@ -162,14 +162,14 @@ private fun DetailScreen(film: Film, favorite: Boolean, back: () -> Unit, toggle
 @Composable
 private fun PlayerScreen(title: String, url: String, back: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val player = remember(url) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(url)); prepare(); playWhenReady = true } }
-    DisposableEffect(player) { onDispose { player.release() } }
+    val exoPlayer = remember(url) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(url)); prepare(); playWhenReady = true } }
+    DisposableEffect(exoPlayer) { onDispose { exoPlayer.release() } }
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
             Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
         }
-        AndroidView(factory = { ctx -> PlayerView(ctx).apply { player = this@apply.player; useController = true } }, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        AndroidView(factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = true } }, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f))
     }
 }
 
