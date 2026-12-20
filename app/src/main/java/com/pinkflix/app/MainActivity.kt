@@ -1,5 +1,7 @@
 package com.pinkflix.app
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,6 +30,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -40,7 +43,18 @@ private val Panel = Color(0xFF19141D)
 private val Pink = Color(0xFFF542A6)
 private val Soft = Color(0xFFB7AEBB)
 
-data class Film(val id: String, val title: String, val year: String, val description: String, val creator: String)
+data class Film(
+    val id: String,
+    val title: String,
+    val year: String,
+    val description: String,
+    val creator: String,
+    val source: String,
+    val pageUrl: String,
+    val imageUrl: String = "",
+    val directUrl: String = "",
+    val license: String = ""
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,42 +65,58 @@ class MainActivity : ComponentActivity() {
             var tab by remember { mutableStateOf("Главная") }
             var films by remember { mutableStateOf(emptyList<Film>()) }
             var busy by remember { mutableStateOf(false) }
-            var message by remember { mutableStateOf("Загружаем каталог…") }
+            var message by remember { mutableStateOf("Загружаем каталоги…") }
             var selected by remember { mutableStateOf<Film?>(null) }
             var stream by remember { mutableStateOf<String?>(null) }
             var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
             val scope = rememberCoroutineScope()
+
             fun load() {
                 busy = true
+                message = "Ищем сразу в нескольких каталогах…"
                 scope.launch {
-                    try {
-                        val found = withContext(Dispatchers.IO) { Archive.search(query, tab == "Сериалы") }
-                        films = if (tab == "Избранное") found.filter { it.id in favorites } else found
-                        message = if (films.isEmpty()) "Ничего не найдено. Попробуйте другое название." else ""
-                    } catch (_: Exception) { message = "Ошибка загрузки. Проверьте подключение к интернету." }
+                    val found = withContext(Dispatchers.IO) {
+                        Catalog.search(query.trim(), tab == "Сериалы")
+                    }
+                    films = if (tab == "Избранное") found.filter { it.id in favorites }
+                    else if (tab == "Фильмы") found.filter { !it.source.contains("сериал", true) }
+                    else found
+                    message = when {
+                        films.isEmpty() -> "Ничего не найдено. Попробуйте другое название."
+                        else -> ""
+                    }
                     busy = false
                 }
             }
+
             LaunchedEffect(Unit) { load() }
             MaterialTheme(colorScheme = darkColorScheme(background = Night, surface = Panel, primary = Pink)) {
                 Surface(Modifier.fillMaxSize(), color = Night) {
                     when {
                         stream != null -> PlayerScreen(selected?.title ?: "PINKFLIX", stream!!, { stream = null })
-                        selected != null -> DetailScreen(selected!!, selected!!.id in favorites, { selected = null }, {
-                            val id = selected!!.id
-                            favorites = if (id in favorites) favorites - id else favorites + id
-                            prefs.edit().putStringSet("favorites", favorites).apply()
-                        }, {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    val url = withContext(Dispatchers.IO) { Archive.stream(selected!!.id) }
-                                    if (url == null) message = "Совместимый видеопоток с открытой лицензией не найден."
-                                    else stream = url
-                                } catch (_: Exception) { message = "Не удалось получить видеопоток." }
-                                busy = false
+                        selected != null -> DetailScreen(
+                            selected!!,
+                            selected!!.id in favorites,
+                            { selected = null },
+                            {
+                                val id = selected!!.id
+                                favorites = if (id in favorites) favorites - id else favorites + id
+                                prefs.edit().putStringSet("favorites", favorites).apply()
+                            },
+                            {
+                                val item = selected!!
+                                if (item.directUrl.isNotBlank()) {
+                                    stream = item.directUrl
+                                } else if (item.source == "Internet Archive") {
+                                    busy = true
+                                    scope.launch {
+                                        val url = withContext(Dispatchers.IO) { Catalog.archiveStream(item.id.removePrefix("ia:")) }
+                                        busy = false
+                                        if (url != null) stream = url else openSource(item.pageUrl)
+                                    }
+                                } else openSource(item.pageUrl)
                             }
-                        })
+                        )
                         else -> Column(Modifier.fillMaxSize()) {
                             Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Brush.linearGradient(listOf(Pink, Color(0xFF81165D)))), contentAlignment = Alignment.Center) {
@@ -95,48 +125,85 @@ class MainActivity : ComponentActivity() {
                                 Spacer(Modifier.width(11.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text("PINKFLIX", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
-                                    Text("ТВОЁ КИНО. ТВОИ ПРАВИЛА.", color = Pink, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                    Text("ЕДИНЫЙ ПОИСК ПО ВИДЕОАРХИВАМ", color = Pink, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                                 }
                                 IconButton(onClick = { load() }) { Icon(Icons.Default.Refresh, null, tint = Color.White) }
                             }
                             OutlinedTextField(
-                                value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                                placeholder = { Text("Название фильма или сериала", color = Soft) },
+                                value = query, onValueChange = { query = it },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                                placeholder = { Text("Название фильма, сериала или видео", color = Soft) },
                                 leadingIcon = { Icon(Icons.Default.Search, null, tint = Pink) },
                                 trailingIcon = { IconButton(onClick = { load() }) { Icon(Icons.Default.ArrowForward, null, tint = Pink) } },
                                 singleLine = true, shape = RoundedCornerShape(15.dp),
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Pink, unfocusedBorderColor = Panel, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Pink, focusedContainerColor = Panel, unfocusedContainerColor = Panel)
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Pink, unfocusedBorderColor = Panel,
+                                    focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                                    cursorColor = Pink, focusedContainerColor = Panel, unfocusedContainerColor = Panel
+                                )
                             )
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                                 listOf("Главная", "Фильмы", "Сериалы", "Избранное").forEach { name ->
-                                    FilterChip(selected = tab == name, onClick = { tab = name; load() }, label = { Text(name, fontSize = 10.sp) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Pink, selectedLabelColor = Color.White, labelColor = Soft, containerColor = Panel), border = null)
+                                    FilterChip(
+                                        selected = tab == name, onClick = { tab = name; load() },
+                                        label = { Text(name, fontSize = 10.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Pink, selectedLabelColor = Color.White,
+                                            labelColor = Soft, containerColor = Panel
+                                        ), border = null
+                                    )
                                 }
                             }
-                            Text(if (tab == "Избранное") "МОЯ КОЛЛЕКЦИЯ" else "СМОТРИТЕ БЕСПЛАТНО", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (tab == "Избранное") "МОЯ КОЛЛЕКЦИЯ" else "РЕЗУЛЬТАТЫ ИЗ РАЗНЫХ ИСТОЧНИКОВ", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                                Text("${films.size}", color = Pink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                             when {
-                                busy -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Pink) }
+                                busy -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        CircularProgressIndicator(color = Pink)
+                                        Text("Проверяем каталоги…", color = Soft, fontSize = 11.sp, modifier = Modifier.padding(12.dp))
+                                    }
+                                }
                                 films.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(message, color = Soft) }
-                                else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     items(films, key = { it.id }) { film ->
-                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).clickable { selected = film }.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            AsyncImage(model = "https://archive.org/services/img/" + film.id, contentDescription = film.title, modifier = Modifier.width(88.dp).height(118.dp).clip(RoundedCornerShape(10.dp)))
+                                        Row(
+                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel)
+                                                .clickable { selected = film }.padding(9.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AsyncImage(
+                                                model = film.imageUrl.ifBlank {
+                                                    if (film.source == "Internet Archive") "https://archive.org/services/img/" + film.id.removePrefix("ia:")
+                                                    else null
+                                                },
+                                                contentDescription = film.title,
+                                                modifier = Modifier.width(88.dp).height(118.dp).clip(RoundedCornerShape(10.dp))
+                                            )
                                             Spacer(Modifier.width(13.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Text(film.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                Text(film.year.ifBlank { "Открытый архив" }, color = Pink, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
-                                                Text(film.description.ifBlank { "Бесплатный материал из открытого архива." }, color = Soft, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 7.dp))
-                                                Text("СМОТРЕТЬ  →", color = Pink, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 8.dp))
+                                                Text(listOf(film.year, film.source).filter { it.isNotBlank() }.joinToString(" • "), color = Pink, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp))
+                                                Text(film.description.ifBlank { "Материал из внешнего цифрового каталога." }, color = Soft, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 7.dp))
+                                                Text(if (film.directUrl.isNotBlank()) "ВОСПРОИЗВЕСТИ  →" else "ОТКРЫТЬ ИСТОЧНИК  →", color = Pink, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 8.dp))
                                             }
                                         }
                                     }
                                 }
                             }
-                            Text("ОТКРЫТЫЙ КАТАЛОГ INTERNET ARCHIVE", color = Soft, fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(10.dp))
+                            Text("INTERNET ARCHIVE • LIBRARY OF CONGRESS • WIKIMEDIA COMMONS", color = Soft, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun openSource(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) { }
     }
 }
 
@@ -147,11 +214,19 @@ private fun DetailScreen(film: Film, favorite: Boolean, back: () -> Unit, toggle
             IconButton(onClick = back) { Icon(Icons.Default.ArrowBack, null, tint = Color.White) }
             Text("О МАТЕРИАЛЕ", color = Color.White, fontWeight = FontWeight.Bold)
         }
-        AsyncImage(model = "https://archive.org/services/img/" + film.id, contentDescription = film.title, modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 30.dp).clip(RoundedCornerShape(20.dp)))
+        AsyncImage(
+            model = film.imageUrl.ifBlank { if (film.source == "Internet Archive") "https://archive.org/services/img/" + film.id.removePrefix("ia:") else null },
+            contentDescription = film.title,
+            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 30.dp).clip(RoundedCornerShape(20.dp))
+        )
         Text(film.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(22.dp))
-        Text(listOf(film.year, film.creator).filter { it.isNotBlank() }.joinToString(" • "), color = Pink, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 22.dp))
-        Text(film.description.ifBlank { "Материал из открытого цифрового архива Internet Archive." }, color = Soft, fontSize = 13.sp, modifier = Modifier.padding(22.dp), maxLines = 5, overflow = TextOverflow.Ellipsis)
-        Button(onClick = play, modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp), colors = ButtonDefaults.buttonColors(containerColor = Pink)) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text("СМОТРЕТЬ") }
+        Text(listOf(film.year, film.creator, film.source).filter { it.isNotBlank() }.joinToString(" • "), color = Pink, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 22.dp))
+        Text(film.description.ifBlank { "Материал найден во внешнем цифровом каталоге." }, color = Soft, fontSize = 13.sp, modifier = Modifier.padding(22.dp), maxLines = 5, overflow = TextOverflow.Ellipsis)
+        if (film.license.isNotBlank()) Text("Лицензия: ${film.license}", color = Soft, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 22.dp))
+        Button(onClick = play, modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp), colors = ButtonDefaults.buttonColors(containerColor = Pink)) {
+            Icon(if (film.directUrl.isNotBlank() || film.source == "Internet Archive") Icons.Default.PlayArrow else Icons.Default.OpenInBrowser, null)
+            Spacer(Modifier.width(8.dp)); Text(if (film.directUrl.isNotBlank() || film.source == "Internet Archive") "СМОТРЕТЬ" else "ОТКРЫТЬ НА САЙТЕ ИСТОЧНИКА")
+        }
         OutlinedButton(onClick = toggle, modifier = Modifier.fillMaxWidth().padding(22.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)) {
             Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = Pink)
             Spacer(Modifier.width(8.dp)); Text(if (favorite) "УБРАТЬ ИЗ ИЗБРАННОГО" else "В ИЗБРАННОЕ")
@@ -173,41 +248,108 @@ private fun PlayerScreen(title: String, url: String, back: () -> Unit) {
     }
 }
 
-private object Archive {
+private object Catalog {
     fun search(term: String, series: Boolean): List<Film> {
-        val category = if (series) "(subject:television OR subject:episode OR subject:\"TV series\")" else "(collection:feature_films OR collection:classic_cinema)"
-        val license = "(licenseurl:*creativecommons.org* OR licenseurl:*publicdomain*)"
-        val q = "mediatype:movies AND " + category + " AND " + license + if (term.isBlank()) "" else " AND title:\"" + term.replace("\"", "").trim() + "\""
-        val endpoint = "https://archive.org/advancedsearch.php?q=" + URLEncoder.encode(q, "UTF-8") + "&fl[]=identifier,title,description,year,creator&rows=50&page=1&output=json&sort[]=downloads+desc"
+        val jobs = listOf(
+            runCatching { archiveSearch(term, series) }.getOrDefault(emptyList()),
+            runCatching { locSearch(term) }.getOrDefault(emptyList()),
+            runCatching { commonsSearch(term) }.getOrDefault(emptyList())
+        ).flatten()
+        return jobs.distinctBy { it.id }.sortedWith(compareBy<Film> { if (term.isBlank()) 0 else if (it.title.contains(term, true)) 0 else 1 }.thenBy { it.title.lowercase() })
+    }
+
+    private fun archiveSearch(term: String, series: Boolean): List<Film> {
+        val kind = if (series) "(subject:television OR subject:episode OR subject:\"TV series\")" else "(mediatype:movies)"
+        val q = "mediatype:movies AND " + if (series) kind else "(collection:feature_films OR collection:classic_cinema OR subject:film OR subject:movie)"
+        val full = if (term.isBlank()) q else q + " AND (title:\"" + term.replace("\"", "").trim() + "\" OR description:\"" + term.replace("\"", "").trim() + "\")"
+        val endpoint = "https://archive.org/advancedsearch.php?q=" + enc(full) + "&fl[]=identifier,title,description,year,creator,licenseurl,rights&rows=40&page=1&output=json&sort[]=downloads+desc"
         val docs = request(URL(endpoint)).getJSONObject("response").getJSONArray("docs")
         return (0 until docs.length()).mapNotNull { i ->
             val d = docs.optJSONObject(i) ?: return@mapNotNull null
             val id = d.optString("identifier")
-            if (id.isBlank()) null else Film(id, d.optString("title", "Без названия"), d.optString("year"), clean(d.opt("description")), clean(d.opt("creator")))
+            if (id.isBlank()) null else Film(
+                "ia:" + id, d.optString("title", "Без названия"), d.optString("year"),
+                clean(d.opt("description")), clean(d.opt("creator")), "Internet Archive",
+                "https://archive.org/details/" + id,
+                license = d.optString("licenseurl").ifBlank { d.optString("rights") }
+            )
         }
     }
-    fun stream(id: String): String? {
-        val json = request(URL("https://archive.org/metadata/" + URLEncoder.encode(id, "UTF-8")))
-        val license = json.optJSONObject("metadata")?.optString("licenseurl").orEmpty().lowercase()
-        if (!license.contains("creativecommons.org") && !license.contains("publicdomain")) return null
+
+    private fun locSearch(term: String): List<Film> {
+        val q = if (term.isBlank()) "silent film" else term
+        val endpoint = "https://www.loc.gov/film-and-videos/?q=" + enc(q) + "&fo=json&c=30"
+        val results = request(URL(endpoint)).optJSONArray("results") ?: return emptyList()
+        return (0 until results.length()).mapNotNull { i ->
+            val d = results.optJSONObject(i) ?: return@mapNotNull null
+            val page = d.optString("id")
+            val title = d.optString("title")
+            if (page.isBlank() || title.isBlank()) null else Film(
+                "loc:" + page, title, d.optString("date"), clean(d.opt("description")),
+                clean(d.opt("contributor")), "Library of Congress", page,
+                imageUrl = d.optString("image")
+            )
+        }
+    }
+
+    private fun commonsSearch(term: String): List<Film> {
+        val search = if (term.isBlank()) "filetype:video" else term + " filetype:video"
+        val endpoint = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=" + enc(search) +
+            "&gsrnamespace=6&gsrlimit=30&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=360&format=json"
+        val pages = request(URL(endpoint)).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+        val out = mutableListOf<Film>()
+        val keys = pages.keys()
+        while (keys.hasNext()) {
+            val p = pages.optJSONObject(keys.next()) ?: continue
+            val title = p.optString("title")
+            val info = p.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val direct = info.optString("url")
+            if (!direct.substringBefore("?").matches(Regex("(?i).*\\.(mp4|webm|ogv|ogg)$"))) continue
+            val meta = info.optJSONObject("extmetadata")
+            val license = meta?.optJSONObject("LicenseShortName")?.optString("value").orEmpty()
+            val descriptionUrl = info.optString("descriptionurl")
+            out.add(Film(
+                "commons:" + p.optString("pageid"), title.removePrefix("File:"),
+                "", "Свободный видеофайл из Wikimedia Commons.",
+                "", "Wikimedia Commons", descriptionUrl.ifBlank { "https://commons.wikimedia.org/wiki/" + enc(title.replace(" ", "_")) },
+                imageUrl = info.optString("thumburl"), directUrl = direct, license = license
+            ))
+        }
+        return out
+    }
+
+    fun archiveStream(id: String): String? {
+        val json = request(URL("https://archive.org/metadata/" + enc(id)))
+        val metadata = json.optJSONObject("metadata") ?: return null
+        val license = metadata.optString("licenseurl").ifBlank { metadata.optString("rights") }.lowercase()
+        val allowed = license.contains("creativecommons.org") || license.contains("public domain") ||
+            license.contains("publicdomain") || license.contains("cc0")
+        if (!allowed) return null
         val files = json.optJSONArray("files") ?: return null
-        val names = (0 until files.length()).mapNotNull { i ->
+        val candidates = (0 until files.length()).mapNotNull { i ->
             val f = files.optJSONObject(i) ?: return@mapNotNull null
-            val n = f.optString("name"); val format = f.optString("format").lowercase()
-            if (n.endsWith(".mp4", true) || format.contains("mpeg4") || format.contains("h.264")) n else null
+            val name = f.optString("name")
+            val format = f.optString("format").lowercase()
+            if (name.matches(Regex("(?i).*\\.(mp4|m4v|webm|ogv)$")) || format.contains("mpeg4") || format.contains("h.264")) name else null
         }
-        val name = names.firstOrNull() ?: return null
-        return "https://archive.org/download/" + id + "/" + name.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val name = candidates.firstOrNull() ?: return null
+        return "https://archive.org/download/" + id + "/" + name.split("/").joinToString("/") { enc(it).replace("+", "%20") }
     }
+
     private fun clean(v: Any?): String = when (v) {
         null, JSONObject.NULL -> ""
         is org.json.JSONArray -> (0 until v.length()).joinToString(", ") { v.optString(it) }
         else -> v.toString()
-    }.replace(Regex("<[^>]*>"), " ").replace(Regex("\\\\s+"), " ").trim()
+    }.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
     private fun request(url: URL): JSONObject {
         val c = url.openConnection() as HttpURLConnection
-        c.connectTimeout = 15000; c.readTimeout = 20000
-        c.setRequestProperty("User-Agent", "PINKFLIX-Android/1.0")
+        c.connectTimeout = 12000
+        c.readTimeout = 18000
+        c.setRequestProperty("User-Agent", "PINKFLIX-Android/1.1 (catalog search)")
+        c.setRequestProperty("Accept", "application/json")
         return try {
             val code = c.responseCode
             if (code !in 200..299) error("HTTP " + code)
