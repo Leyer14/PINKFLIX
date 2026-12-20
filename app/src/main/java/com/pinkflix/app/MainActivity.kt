@@ -192,7 +192,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            Text("INTERNET ARCHIVE • LIBRARY OF CONGRESS • WIKIMEDIA COMMONS", color = Soft, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
+                            Text("ARCHIVE • LOC • WIKIMEDIA • PEERTUBE • DAILYMOTION • VK", color = Soft, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
                         }
                     }
                 }
@@ -254,7 +254,9 @@ private object Catalog {
             runCatching { archiveSearch(term, series) }.getOrDefault(emptyList()),
             runCatching { locSearch(term) }.getOrDefault(emptyList()),
             runCatching { commonsSearch(term) }.getOrDefault(emptyList()),
-            runCatching { peerTubeSearch(term) }.getOrDefault(emptyList())
+            runCatching { peerTubeSearch(term) }.getOrDefault(emptyList()),
+            runCatching { dailyMotionSearch(term) }.getOrDefault(emptyList()),
+            runCatching { vkSearchPortal(term) }.getOrDefault(emptyList())
         ).flatten()
         return jobs.distinctBy { it.id }
             .sortedWith(compareBy<Film> { if (term.isBlank()) 0 else if (it.title.contains(term, true)) 0 else 1 }.thenBy { it.title.lowercase() })
@@ -372,6 +374,37 @@ private object Catalog {
                 license = v.optJSONObject("licence")?.optString("label").orEmpty())
         }
     }
+    private fun dailyMotionSearch(term: String): List<Film> {
+        if (term.isBlank()) return emptyList()
+        val endpoint = "https://api.dailymotion.com/videos?search=" + enc(term) +
+            "&fields=id,title,thumbnail_url,url,created_time,owner.screenname,description&limit=20"
+        val data = request(URL(endpoint)).optJSONArray("list") ?: return emptyList()
+        return (0 until data.length()).mapNotNull { i ->
+            val v = data.optJSONObject(i) ?: return@mapNotNull null
+            val id = v.optString("id")
+            val title = v.optString("title")
+            val page = v.optString("url").ifBlank { if (id.isNotBlank()) "https://www.dailymotion.com/video/" + id else "" }
+            if (id.isBlank() || title.isBlank() || !page.startsWith("https://")) return@mapNotNull null
+            Film(
+                "dm:" + id, title, v.optLong("created_time", 0L).let { if (it > 0) java.text.SimpleDateFormat("yyyy", java.util.Locale.US).format(java.util.Date(it * 1000)) else "" },
+                clean(v.optString("description")), v.optString("owner.screenname"),
+                "Dailymotion", page, imageUrl = v.optString("thumbnail_url")
+            )
+        }
+    }
+
+    private fun vkSearchPortal(term: String): List<Film> {
+        if (term.isBlank()) return emptyList()
+        val page = "https://vk.com/video?q=" + enc(term)
+        return listOf(
+            Film(
+                "vk-search:" + term.lowercase().hashCode(), "Искать «" + term + "» в VK Видео",
+                "", "Откройте публичные результаты поиска VK. Воспроизведение зависит от доступности видео и правил самой площадки.",
+                "", "VK Видео", page
+            )
+        )
+    }
+
     fun archiveStream(id: String): String? {
         val json = request(URL("https://archive.org/metadata/" + enc(id)))
         val metadata = json.optJSONObject("metadata") ?: return null
