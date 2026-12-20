@@ -398,6 +398,7 @@ class MainActivity : ComponentActivity() {
                                                         return request.url.scheme !in listOf("http", "https")
                                                     }
                                                 }
+                                                tag = playerUrls[playerIndex]
                                                 loadUrl(playerUrls[playerIndex], mapOf("Referer" to film.url))
                                             }
                                         },
