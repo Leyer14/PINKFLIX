@@ -137,7 +137,7 @@ private suspend fun resolvePlayerUrl(filmUrl: String): String? = withContext(Dis
                 ?: continue
             val absolute = element.absUrl(if (element.hasAttr("src")) "src" else
                 if (element.hasAttr("data-src")) "data-src" else "data-lazy-src")
-                .ifBlank { runCatching { Uri.parse(filmUrl).resolve(raw).toString() }.getOrDefault("") }
+                .ifBlank { runCatching { java.net.URI(filmUrl).resolve(raw).toString() }.getOrDefault("") }
             if (absolute.startsWith("https://") || absolute.startsWith("http://")) {
                 if (!isAdUrl(absolute)) candidates.add(absolute)
             }
@@ -365,61 +365,6 @@ class MainActivity : ComponentActivity() {
                             Text("Видеоплеер встроен в экран приложения. Чтобы вернуться к каталогу, нажмите стрелку назад.",
                                 color = Soft, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-                            factory = { context ->
-                                WebView(context).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.loadsImagesAutomatically = true
-                                    settings.mediaPlaybackRequiresUserGesture = true
-                                    settings.javaScriptCanOpenWindowsAutomatically = false
-                                    settings.setSupportMultipleWindows(false)
-                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    CookieManager.getInstance().setAcceptCookie(true)
-                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                                    webChromeClient = WebChromeClient()
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                            return if (isAdUrl(request.url.toString())) {
-                                                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                            } else super.shouldInterceptRequest(view, request)
-                                        }
-                                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                            return request.url.scheme !in listOf("http", "https")
-                                        }
-                                        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { }
-                                        override fun onPageFinished(view: WebView, url: String) {
-                                            view.evaluateJavascript("""
-                                                (function() {
-                                                  const selectors = [
-                                                    'iframe[src*="ads"]','iframe[src*="banner"]',
-                                                    '[id*="ad-"]','[class*="ad-banner"]','[class*="advert"]',
-                                                    '[id*="banner"]','[class*="popup"]','[class*="popunder"]',
-                                                    '.adsbygoogle','.ad-container','.ads-container',
-                                                    '[data-ad]','a[href*="doubleclick"]'
-                                                  ];
-                                                  document.querySelectorAll(selectors.join(',')).forEach(e => e.remove());
-                                                  document.querySelectorAll('a,button').forEach(e => {
-                                                    const s = ((e.href || '') + ' ' + (e.className || '')).toLowerCase();
-                                                    if (s.includes('popunder') || s.includes('popads') || s.includes('doubleclick')) e.remove();
-                                                  });
-                                                })();
-                                            """.trimIndent(), null)
-                                        }
-                                    }
-                                    loadUrl(selected!!.url)
-                                }
-                            },
-                            update = { view ->
-                                if (view.url != selected!!.url) view.loadUrl(selected!!.url)
-                            }
-                        )
                     }
                 }
             }
