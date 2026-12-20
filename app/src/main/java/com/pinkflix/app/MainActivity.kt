@@ -70,55 +70,45 @@ private const val PLAYER_ONLY_SCRIPT = """
 (function () {
   if (window.__pinkflixPlayerIsolationInstalled) return;
   window.__pinkflixPlayerIsolationInstalled = true;
-  var adPattern = /(doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|popcash|propellerads|adsterra|exoclick|trafficjunky)/i;
+  var adPattern = /(doubleclick|googlesyndication|googleadservices|taboola|outbrain|popads|popcash|propellerads|adsterra|exoclick|trafficjunky|banner|\\/ads?\\/)/i;
+  var playerPattern = /(player|embed|video|serial|film|cdn|stream|kodik|alloha|collaps|videocdn|hdvb|bazon|iframe)/i;
+  function srcOf(el) {
+    return el.getAttribute('src') || el.getAttribute('data-src') ||
+      el.getAttribute('data-lazy-src') || el.getAttribute('data-original') || '';
+  }
   function isolatePlayer() {
-    var nodes = Array.prototype.slice.call(document.querySelectorAll('video, iframe'));
-    var candidates = nodes.filter(function (el) {
-      var src = el.getAttribute('src') || el.getAttribute('data-src') || '';
-      if (adPattern.test(src)) return false;
+    if (!document.body) return false;
+    var nodes = Array.prototype.slice.call(document.querySelectorAll('iframe, video'));
+    var candidates = nodes.filter(function(el) {
+      var src = srcOf(el);
+      if (!src || adPattern.test(src)) return false;
       var r = el.getBoundingClientRect();
-      return (r.width > 180 && r.height > 90) || parseInt(el.getAttribute('width') || '0', 10) > 180;
+      var w = Math.max(r.width, parseInt(el.getAttribute('width') || '0', 10) || 0);
+      var h = Math.max(r.height, parseInt(el.getAttribute('height') || '0', 10) || 0);
+      return (w >= 180 && h >= 90) || playerPattern.test(src) ||
+        playerPattern.test(el.id || '') || playerPattern.test(String(el.className || ''));
     });
     if (!candidates.length) return false;
-    candidates.sort(function (a, b) {
-      var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
-      return (br.width * br.height) - (ar.width * ar.height);
+    candidates.sort(function(a,b) {
+      var ar=a.getBoundingClientRect(), br=b.getBoundingClientRect();
+      var ap=playerPattern.test(srcOf(a)) ? 100000 : 0;
+      var bp=playerPattern.test(srcOf(b)) ? 100000 : 0;
+      return (bp+br.width*br.height)-(ap+ar.width*ar.height);
     });
-    var target = candidates[0], node = target;
-    while (node && node !== document.body) {
-      var parent = node.parentElement;
-      if (!parent) break;
-      Array.prototype.forEach.call(parent.children, function (sibling) {
-        if (sibling !== node) sibling.style.setProperty('display', 'none', 'important');
-      });
-      node.style.setProperty('display', 'block', 'important');
-      node.style.setProperty('visibility', 'visible', 'important');
-      node.style.setProperty('opacity', '1', 'important');
-      node.style.setProperty('width', '100%', 'important');
-      node.style.setProperty('max-width', '100%', 'important');
-      node.style.setProperty('height', 'auto', 'important');
-      node.style.setProperty('min-height', '0', 'important');
-      node.style.setProperty('margin', '0', 'important');
-      node.style.setProperty('padding', '0', 'important');
-      node = parent;
-    }
-    document.documentElement.style.cssText = 'background:#000!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;';
-    document.body.style.cssText = 'background:#000!important;color:#fff!important;margin:0!important;padding:0!important;width:100%!important;min-height:100%!important;overflow:hidden!important;';
-    target.style.setProperty('display', 'block', 'important');
-    target.style.setProperty('width', '100%', 'important');
-    target.style.setProperty('height', '100%', 'important');
-    target.style.setProperty('min-height', '220px', 'important');
-    target.style.setProperty('border', '0', 'important');
+    var target = candidates[0];
+    // Keep the actual iframe/video node in the same WebView so its cookies/session survive.
+    document.body.replaceChildren(target);
+    var root = document.documentElement;
+    root.style.cssText = 'background:#000!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;';
+    document.body.style.cssText = 'background:#000!important;margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;';
+    target.style.cssText = 'display:block!important;visibility:visible!important;opacity:1!important;position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;border:0!important;margin:0!important;padding:0!important;';
     return true;
   }
-  var attempts = 0;
-  var timer = setInterval(function () {
-    attempts++;
-    if (isolatePlayer() || attempts > 30) clearInterval(timer);
-  }, 500);
-  var observer = new MutationObserver(function () { isolatePlayer(); });
-  observer.observe(document.documentElement, {childList:true, subtree:true, attributes:true, attributeFilter:['src','data-src','class','style']});
-  setTimeout(function () { observer.disconnect(); }, 60000);
+  var attempts=0;
+  var timer=setInterval(function(){ attempts++; if(isolatePlayer() || attempts>=60) clearInterval(timer); },500);
+  var observer=new MutationObserver(function(){ if(document.body && document.body.children.length>1) isolatePlayer(); });
+  if(document.documentElement) observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','data-src','data-lazy-src','class','style']});
+  setTimeout(function(){observer.disconnect();},60000);
   isolatePlayer();
 })();
 """
