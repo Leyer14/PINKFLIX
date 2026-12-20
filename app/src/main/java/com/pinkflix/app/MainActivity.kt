@@ -175,9 +175,9 @@ private fun PlayerScreen(title: String, url: String, back: () -> Unit) {
 
 private object Archive {
     fun search(term: String, series: Boolean): List<Film> {
-        val category = if (series) "(subject:television OR subject:episode OR subject:\\"TV series\\")" else "(collection:feature_films OR collection:classic_cinema)"
+        val category = if (series) "(subject:television OR subject:episode OR subject:\"TV series\")" else "(collection:feature_films OR collection:classic_cinema)"
         val license = "(licenseurl:*creativecommons.org* OR licenseurl:*publicdomain*)"
-        val q = "mediatype:movies AND " + category + " AND " + license + if (term.isBlank()) "" else " AND title:\\"" + term.replace("\\"", "").trim() + "\\""
+        val q = "mediatype:movies AND " + category + " AND " + license + if (term.isBlank()) "" else " AND title:\"" + term.replace("\"", "").trim() + "\""
         val endpoint = "https://archive.org/advancedsearch.php?q=" + URLEncoder.encode(q, "UTF-8") + "&fl[]=identifier,title,description,year,creator&rows=50&page=1&output=json&sort[]=downloads+desc"
         val docs = request(URL(endpoint)).getJSONObject("response").getJSONArray("docs")
         return (0 until docs.length()).mapNotNull { i ->
