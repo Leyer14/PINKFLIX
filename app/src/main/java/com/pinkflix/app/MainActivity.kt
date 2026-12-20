@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -164,33 +165,25 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
 }
 
 
-private suspend fun resolvePlayerUrl(filmUrl: String): String? = withContext(Dispatchers.IO) {
+private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withContext(Dispatchers.IO) {
     val doc = Jsoup.connect(filmUrl)
-        .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
-        .referrer(LORD_FILM)
-        .timeout(20000)
-        .followRedirects(true)
-        .get()
-
-    val selectors = listOf(
-        "iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]",
-        "video source[src]", "video[src]"
-    )
-    val candidates = mutableListOf<String>()
-    for (selector in selectors) {
-        for (element in doc.select(selector)) {
-            val raw = listOf("src", "data-src", "data-lazy-src")
-                .firstNotNullOfOrNull { key -> element.attr(key).takeIf { it.isNotBlank() } }
-                ?: continue
-            val absolute = element.absUrl(if (element.hasAttr("src")) "src" else
-                if (element.hasAttr("data-src")) "data-src" else "data-lazy-src")
-                .ifBlank { runCatching { java.net.URI(filmUrl).resolve(raw).toString() }.getOrDefault("") }
-            if (absolute.startsWith("https://") || absolute.startsWith("http://")) {
-                if (!isAdUrl(absolute)) candidates.add(absolute)
-            }
-        }
+        .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+        .referrer(LORD_FILM).timeout(25000).followRedirects(true).get()
+    val candidates = LinkedHashMap<String, Int>()
+    val selectors = listOf("iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-original]", "video source[src]", "video[src]")
+    for (selector in selectors) for (element in doc.select(selector)) {
+        val key = listOf("src", "data-src", "data-lazy-src", "data-original").firstOrNull { element.attr(it).isNotBlank() } ?: continue
+        val absolute = runCatching { java.net.URI(filmUrl).resolve(element.attr(key).trim()).toString() }.getOrDefault("")
+        if (!(absolute.startsWith("https://") || absolute.startsWith("http://")) || isAdUrl(absolute)) continue
+        val host = runCatching { Uri.parse(absolute).host.orEmpty().lowercase() }.getOrDefault("")
+        if (host.isBlank() || host == Uri.parse(filmUrl).host?.lowercase()) continue
+        val hint = (element.attr("id") + " " + element.attr("class") + " " + absolute).lowercase()
+        val score = (if (hint.contains("player") || hint.contains("video") || hint.contains("embed")) 100 else 0) +
+            (if ((element.attr("width").toIntOrNull() ?: 0) >= 300 || (element.attr("height").toIntOrNull() ?: 0) >= 200) 20 else 0) +
+            (if (absolute.startsWith("https://")) 5 else 0)
+        candidates[absolute] = maxOf(candidates[absolute] ?: Int.MIN_VALUE, score)
     }
-    candidates.firstOrNull()
+    candidates.entries.sortedByDescending { it.value }.map { it.key }.take(12)
 }
 
 class MainActivity : ComponentActivity() {
@@ -202,7 +195,8 @@ class MainActivity : ComponentActivity() {
             var query by remember { mutableStateOf("") }
             var films by remember { mutableStateOf<List<Film>>(emptyList()) }
             var selected by remember { mutableStateOf<Film?>(null) }
-            var playerUrl by remember { mutableStateOf<String?>(null) }
+            var playerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+            var playerIndex by remember { mutableIntStateOf(0) }
             var playerLoading by remember { mutableStateOf(false) }
             var playerError by remember { mutableStateOf<String?>(null) }
             var loading by remember { mutableStateOf(false) }
@@ -229,17 +223,15 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) { refresh("") }
             LaunchedEffect(selected?.url) {
                 val film = selected ?: return@LaunchedEffect
-                playerUrl = null
+                playerUrls = emptyList()
+                playerIndex = 0
                 playerError = null
                 playerLoading = true
                 try {
                     // Open only the provider embed, never the full film page.
-                    val embedUrl = resolvePlayerUrl(film.url)
-                    if (embedUrl.isNullOrBlank()) {
-                        playerError = "На странице не найден адрес встроенного видеоплеера. Попробуйте другой материал."
-                    } else {
-                        playerUrl = embedUrl
-                    }
+                    val embeds = resolvePlayerUrls(film.url)
+                    if (embeds.isEmpty()) playerError = "На странице фильма не найден адрес видеоплеера."
+                    else playerUrls = embeds
                 } catch (_: Exception) {
                     playerError = "Не удалось определить адрес видеоплеера. Попробуйте другой материал."
                 } finally {
@@ -372,7 +364,8 @@ class MainActivity : ComponentActivity() {
                                 contentAlignment = Alignment.Center) {
                                 when {
                                     playerLoading -> CircularProgressIndicator(color = Pink)
-                                    playerUrl != null -> AndroidView(
+                                    playerError != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(22.dp)) { Text(playerError!!, color = Soft, fontSize = 13.sp) }
+                                    playerUrls.getOrNull(playerIndex) != null -> AndroidView(
                                         modifier = Modifier.fillMaxSize(),
                                         factory = { context ->
                                             WebView(context).apply {
@@ -389,10 +382,13 @@ class MainActivity : ComponentActivity() {
                                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                                 webChromeClient = WebChromeClient()
                                                 webViewClient = object : WebViewClient() {
-                                                    override fun onPageFinished(view: WebView, url: String) {
-                                                        super.onPageFinished(view, url)
-                                                        // This WebView already loads the extracted provider player URL.
-                                                        // Do not rewrite the provider DOM: it can break the real controls.
+                                                    override fun onPageFinished(view: WebView, url: String) { super.onPageFinished(view, url) }
+                                                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                                        super.onReceivedError(view, request, error)
+                                                        if (request.isForMainFrame) scope.launch {
+                                                            if (playerIndex < playerUrls.lastIndex) playerIndex += 1
+                                                            else playerError = "Не удалось открыть найденные видеоплееры. Возможно, видеохостинг временно недоступен."
+                                                        }
                                                     }
                                                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                                         return if (isAdUrl(request.url.toString())) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -402,13 +398,13 @@ class MainActivity : ComponentActivity() {
                                                         return request.url.scheme !in listOf("http", "https")
                                                     }
                                                 }
-                                                loadUrl(playerUrl!!, mapOf("Referer" to film.url))
+                                                loadUrl(playerUrls[playerIndex], mapOf("Referer" to film.url))
                                             }
                                         },
                                         update = { view ->
-                                            if (view.tag != playerUrl) {
-                                                view.tag = playerUrl
-                                                view.loadUrl(playerUrl!!)
+                                            if (view.tag != playerUrls[playerIndex]) {
+                                                view.tag = playerUrls[playerIndex]
+                                                view.loadUrl(playerUrls[playerIndex], mapOf("Referer" to film.url))
                                             }
                                         }
                                     )
