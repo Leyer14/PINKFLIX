@@ -49,6 +49,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -327,7 +328,7 @@ class MainActivity : ComponentActivity() {
         listOf("Главная","Каталог","Поиск","Избранное","Профиль").forEach { t ->
          val active=tab==t
          Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable{tab=t;if(t=="Поиск")keyboard?.show()else keyboard?.hide()}.padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-          Icon(when(t){"Главная"->Icons.Default.Home;"Каталог"->Icons.Default.Movie;"Поиск"->Icons.Default.Search;"Избранное"->Icons.Default.Favorite;else->Icons.Default.Bookmark},tint=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),modifier=Modifier.size(20.dp))
+          Icon(when(t){"Главная"->Icons.Default.Home;"Каталог"->Icons.Default.Movie;"Поиск"->Icons.Default.Search;"Избранное"->Icons.Default.Favorite;else->Icons.Default.Bookmark},contentDescription=t,tint=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),modifier=Modifier.size(20.dp))
           Text(t,color=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),fontSize=8.sp,fontWeight=if(active)FontWeight.Bold else FontWeight.Medium,maxLines=1)
           if(active) Box(Modifier.padding(top=3.dp).size(4.dp).clip(CircleShape).background(Color(0xFFB66BFF)))
          }
@@ -351,7 +352,7 @@ class MainActivity : ComponentActivity() {
         when {
          playerLoading->CircularProgressIndicator(color=Color(0xFFFF4FA3))
          playerError!=null->Text(playerError!!,Modifier.padding(24.dp),color=Color(0xFFB7A0D1),textAlign=TextAlign.Center,fontSize=13.sp)
-         playerUrls.getOrNull(playerIndex)!=null->AndroidView(Modifier.fillMaxSize(),factory={ c->WebView(c).apply{
+         playerUrls.getOrNull(playerIndex)!=null->AndroidView(factory={ c->WebView(c).apply{
           settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.databaseEnabled=true
           settings.userAgentString="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
           settings.loadsImagesAutomatically=true;settings.mediaPlaybackRequiresUserGesture=false
@@ -364,7 +365,7 @@ class MainActivity : ComponentActivity() {
            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=request.url.scheme !in listOf("http","https")
           }
           tag=playerUrls[playerIndex];loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))
-         }},update={v->if(v.tag!=playerUrls[playerIndex]){v.tag=playerUrls[playerIndex];v.loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))}})
+         }},modifier=Modifier.fillMaxSize(),update={v->if(v.tag!=playerUrls[playerIndex]){v.tag=playerUrls[playerIndex];v.loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))}})
          else->Text("Плеер загружается…",color=Color(0xFFB7A0D1))
         }
        }
