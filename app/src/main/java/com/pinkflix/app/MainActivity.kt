@@ -332,53 +332,58 @@ class MainActivity : ComponentActivity() {
          Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable{tab=t;if(t=="Поиск")keyboard?.show()else keyboard?.hide()}.padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally) {
           Icon(when(t){"Главная"->Icons.Default.Home;"Каталог"->Icons.Default.Movie;"Поиск"->Icons.Default.Search;"Избранное"->Icons.Default.Favorite;else->Icons.Default.Bookmark},contentDescription=t,tint=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),modifier=Modifier.size(20.dp))
           Text(t,color=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),fontSize=8.sp,fontWeight=if(active)FontWeight.Bold else FontWeight.Medium,maxLines=1)
-          if(active) Box(Modifier.padding(top=3.dp).s     } else {
+          if(active) Box(Modifier.padding(top=3.dp).size(4.dp).clip(CircleShape).background(Color(0xFFB66BFF)))
+         }
+        }
+       }
+      }
+     } else {
       val film=selected!!
       val detailScroll=rememberScrollState()
       Column(Modifier.fillMaxSize().verticalScroll(detailScroll)) {
-       Box(Modifier.fillMaxWidth().height(315.dp)) {
+       Box(Modifier.fillMaxWidth().height(300.dp)) {
         if(film.poster.isNotBlank()) AsyncImage(model=film.poster,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         else Box(Modifier.fillMaxSize().background(Color(0xFF241A35)),contentAlignment=Alignment.Center){Icon(Icons.Default.Movie,null,tint=Color(0xFF9B72C7),modifier=Modifier.size(70.dp))}
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xAA090711),Color(0x33090711),Color(0xFF090711)))))
-        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
          IconButton(onClick={selected=null},modifier=Modifier.clip(CircleShape).background(Color(0x5520182B))){Icon(Icons.Default.ArrowBack,"Назад",tint=Color.White)}
          Spacer(Modifier.weight(1f))
          IconButton(onClick={favorites=if(film.url in favorites)favorites-film.url else favorites+film.url},modifier=Modifier.clip(CircleShape).background(Color(0x5520182B))){Icon(if(film.url in favorites)Icons.Default.Favorite else Icons.Default.FavoriteBorder,"В избранное",tint=if(film.url in favorites)Color(0xFFFF4FA3)else Color.White)}
         }
-        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start=19.dp,end=19.dp,bottom=18.dp),verticalAlignment=Alignment.Bottom) {
-         Box(Modifier.width(112.dp).height(158.dp).clip(RoundedCornerShape(17.dp)).background(Color(0xFF30213F))) {
+        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(18.dp),verticalAlignment=Alignment.Bottom) {
+         Box(Modifier.width(108.dp).height(150.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF30213F))) {
           if(film.poster.isNotBlank()) AsyncImage(model=film.poster,contentDescription=film.title,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
           else Icon(Icons.Default.Movie,null,tint=Color(0xFFB88AE8),modifier=Modifier.align(Alignment.Center).size(38.dp))
          }
-         Spacer(Modifier.width(15.dp))
+         Spacer(Modifier.width(14.dp))
          Column(Modifier.weight(1f).padding(bottom=4.dp)) {
-          Text("PINKFLIX ORIGINAL EXPERIENCE",color=Color(0xFFFF91C8),fontSize=8.sp,fontWeight=FontWeight.Black,letterSpacing=1.1.sp)
+          Text("PINKFLIX • КИНОТЕАТР",color=Color(0xFFFF91C8),fontSize=9.sp,fontWeight=FontWeight.Black,letterSpacing=1.sp)
           Spacer(Modifier.height(7.dp))
           Text(film.title,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Black,lineHeight=25.sp,maxLines=4,overflow=TextOverflow.Ellipsis)
-          Spacer(Modifier.height(9.dp))
-          Text("ОНЛАЙН-ПРОСМОТР  •  LORD FILM",color=Color(0xFFD3C3E4),fontSize=8.sp,fontWeight=FontWeight.Bold,letterSpacing=.6.sp)
+          Spacer(Modifier.height(8.dp))
+          Text("ОНЛАЙН-ПРОСМОТР",color=Color(0xFFD3C3E4),fontSize=9.sp,fontWeight=FontWeight.Bold,letterSpacing=.7.sp)
          }
         }
        }
-       Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=15.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
-        Button(onClick={scope.launch{detailScroll.animateScrollTo(470)}},modifier=Modifier.weight(1f).height(49.dp),shape=RoundedCornerShape(15.dp),colors=ButtonDefaults.buttonColors(containerColor=Color(0xFFFF4FA3))) {
-         Icon(Icons.Default.PlayArrow,null,modifier=Modifier.size(22.dp));Spacer(Modifier.width(7.dp));Text("Смотреть фильм",fontWeight=FontWeight.Bold,fontSize=13.sp)
+       Row(Modifier.fillMaxWidth().padding(horizontal=17.dp,vertical=14.dp),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
+        Button(onClick={scope.launch{detailScroll.animateScrollTo(380)}},modifier=Modifier.weight(1f).height(48.dp),shape=RoundedCornerShape(14.dp),colors=ButtonDefaults.buttonColors(containerColor=Color(0xFFFF4FA3))) {
+         Icon(Icons.Default.PlayArrow,null,modifier=Modifier.size(22.dp));Spacer(Modifier.width(6.dp));Text("Смотреть",fontWeight=FontWeight.Bold,fontSize=13.sp)
         }
-        OutlinedButton(onClick={favorites=if(film.url in favorites)favorites-film.url else favorites+film.url},modifier=Modifier.height(49.dp),shape=RoundedCornerShape(15.dp),border=BorderStroke(1.dp,Color(0xFF704B86)),colors=ButtonDefaults.outlinedButtonColors(contentColor=Color.White)) {
+        OutlinedButton(onClick={favorites=if(film.url in favorites)favorites-film.url else favorites+film.url},modifier=Modifier.height(48.dp),shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,Color(0xFF704B86)),colors=ButtonDefaults.outlinedButtonColors(contentColor=Color.White)) {
          Icon(if(film.url in favorites)Icons.Default.Favorite else Icons.Default.FavoriteBorder,null,tint=if(film.url in favorites)Color(0xFFFF4FA3)else Color.White)
-         Spacer(Modifier.width(5.dp));Text(if(film.url in favorites)"В избранном" else "В избранное",fontSize=11.sp)
+         Spacer(Modifier.width(5.dp));Text(if(film.url in favorites)"Сохранено" else "В избранное",fontSize=10.sp)
         }
        }
-       Column(Modifier.fillMaxWidth().padding(horizontal=19.dp)) {
+       Column(Modifier.fillMaxWidth().padding(horizontal=18.dp)) {
         Text("СМОТРЕТЬ ОНЛАЙН",color=Color.White,fontSize=17.sp,fontWeight=FontWeight.ExtraBold)
         Spacer(Modifier.height(4.dp))
-        Text("Выбери источник и наслаждайся просмотром",color=Color(0xFFAA9ABF),fontSize=11.sp)
+        Text("Видеоплеер • приятного просмотра",color=Color(0xFFAA9ABF),fontSize=11.sp)
        }
-       Spacer(Modifier.height(12.dp))
-       Box(Modifier.fillMaxWidth().padding(horizontal=12.dp).aspectRatio(16f/9f).clip(RoundedCornerShape(20.dp)).background(Color.Black),contentAlignment=Alignment.Center) {
+       Spacer(Modifier.height(11.dp))
+       Box(Modifier.fillMaxWidth().padding(horizontal=11.dp).aspectRatio(16f/9f).clip(RoundedCornerShape(18.dp)).background(Color.Black),contentAlignment=Alignment.Center) {
         when {
-         playerLoading->Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator(color=Color(0xFFFF4FA3));Spacer(Modifier.height(12.dp));Text("Подключаем видеоплеер…",color=Color(0xFFB7A0D1),fontSize=11.sp)}
-         playerError!=null->Column(Modifier.padding(22.dp),horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.Movie,null,tint=Color(0xFFB66BFF),modifier=Modifier.size(34.dp));Spacer(Modifier.height(10.dp));Text(playerError!!,color=Color(0xFFD1C0E0),textAlign=TextAlign.Center,fontSize=12.sp)}
+         playerLoading->Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator(color=Color(0xFFFF4FA3));Spacer(Modifier.height(11.dp));Text("Подключаем видеоплеер…",color=Color(0xFFB7A0D1),fontSize=11.sp)}
+         playerError!=null->Column(Modifier.padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.Movie,null,tint=Color(0xFFB66BFF),modifier=Modifier.size(32.dp));Spacer(Modifier.height(9.dp));Text(playerError!!,color=Color(0xFFD1C0E0),textAlign=TextAlign.Center,fontSize=12.sp)}
          playerUrls.getOrNull(playerIndex)!=null->AndroidView(factory={ c->WebView(c).apply{
           settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.databaseEnabled=true
           settings.userAgentString="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -400,15 +405,14 @@ class MainActivity : ComponentActivity() {
         Text("ИСТОЧНИК " + (playerIndex+1) + " ИЗ " + playerUrls.size,color=Color(0xFFAA9ABF),fontSize=9.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
         Text("Другой источник  ›",color=Color(0xFFFF75B7),fontSize=11.sp,fontWeight=FontWeight.Bold,modifier=Modifier.clickable{playerIndex=(playerIndex+1)%playerUrls.size})
        }
-       Row(Modifier.fillMaxWidth().padding(horizontal=19.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(Brush.linearGradient(listOf(Color(0xFFFF4FA3),Color(0xFF8B4DFF)))),contentAlignment=Alignment.Center){Icon(Icons.Default.PlayArrow,null,tint=Color.White,modifier=Modifier.size(22.dp))}
-        Spacer(Modifier.width(10.dp))
-        Column {Text("PINKFLIX",color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Black,letterSpacing=1.2.sp);Text("ТВОЙ ПЕРСОНАЛЬНЫЙ КИНОТЕАТР",color=Color(0xFF8F819F),fontSize=7.sp,letterSpacing=.8.sp)}
+       Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=17.dp),verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(33.dp).clip(RoundedCornerShape(10.dp)).background(Brush.linearGradient(listOf(Color(0xFFFF4FA3),Color(0xFF8B4DFF)))),contentAlignment=Alignment.Center){Icon(Icons.Default.PlayArrow,null,tint=Color.White,modifier=Modifier.size(21.dp))}
+        Spacer(Modifier.width(9.dp))
+        Column {Text("PINKFLIX",color=Color.White,fontSize=11.sp,fontWeight=FontWeight.Black,letterSpacing=1.sp);Text("ТВОЙ ПЕРСОНАЛЬНЫЙ КИНОТЕАТР",color=Color(0xFF8F819F),fontSize=7.sp,letterSpacing=.7.sp)}
        }
-       Spacer(Modifier.height(20.dp))
+       Spacer(Modifier.height(18.dp))
       }
-ontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp,textAlign=TextAlign.Center)
-      }
+
      }
     }
    }
