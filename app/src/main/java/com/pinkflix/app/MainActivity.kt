@@ -131,43 +131,57 @@ private fun isAdUrl(url: String): Boolean {
         lower.contains("banner-") || lower.contains("popup")
 }
 
+@Volatile private var activeLordFilm = LORD_FILM
+
 private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatchers.IO) {
-    val target = if (search.isBlank()) LORD_FILM else
-        LORD_FILM + "?do=search&subaction=search&story=" + URLEncoder.encode(search, "UTF-8")
+    // Follow LordFilm mirror redirects and remember the final working host.
+    val base = activeLordFilm
+    val target = if (search.isBlank()) base else
+        base.trimEnd('/') + "/?do=search&subaction=search&story=" + URLEncoder.encode(search, "UTF-8")
     val doc = Jsoup.connect(target)
-        .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
-        .timeout(18000)
+        .userAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+        .referrer(base)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+        .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.7,en;q=0.6")
+        .header("Cache-Control", "no-cache")
+        .timeout(30000)
         .followRedirects(true)
         .get()
 
+    val finalUrl = doc.location().ifBlank { target }
+    val finalUri = java.net.URI(finalUrl)
+    val finalHost = finalUri.host?.lowercase().orEmpty()
+    val originalHost = runCatching { java.net.URI(base).host?.lowercase().orEmpty() }.getOrDefault("")
+    val allowedHosts = setOf(finalHost, originalHost).filter { it.isNotBlank() }.toSet()
+    val origin = finalUri.scheme + "://" + finalUri.rawAuthority + "/"
+    activeLordFilm = origin
+
     val found = LinkedHashMap<String, Film>()
     val selectors = listOf(
-        ".shortstory a[href]", ".movie-item a[href]", ".th-item a[href]",
-        ".movie a[href]", ".poster a[href]", ".card a[href]", "article a[href]",
-        ".film a[href]", ".content a[href]", "a[href]"
+        ".shortstory a[href]", ".shortstory-title a[href]", ".movie-item a[href]",
+        ".th-item a[href]", ".movie a[href]", ".poster a[href]", ".card a[href]",
+        "article a[href]", ".film a[href]", ".content a[href]", ".movie-title[href]", "a[href]"
     )
     for (selector in selectors) {
         for (a in doc.select(selector)) {
-            val href = a.absUrl("href")
-            if (!href.startsWith("http") || !href.contains("lordfilm26-kino56.lat")) continue
-            if (href == LORD_FILM || href.contains("do=search") || href.contains("#")) continue
-            val img = a.selectFirst("img") ?: a.parent()?.selectFirst("img")
-            val title = (a.attr("title").ifBlank { img?.attr("alt").orEmpty() }
-                .ifBlank { a.text() }).trim()
+            val href = runCatching { java.net.URI(finalUrl).resolve(a.attr("href").trim()).toString() }.getOrDefault("")
+            val uri = runCatching { java.net.URI(href) }.getOrNull() ?: continue
+            if (uri.scheme !in listOf("http", "https") || uri.host?.lowercase() !in allowedHosts) continue
+            if (uri.path.isNullOrBlank() || uri.path == "/" || href.contains("do=search") || href.contains("#")) continue
+            val img = a.selectFirst("img") ?: a.parent()?.selectFirst("img") ?: a.parent()?.parent()?.selectFirst("img")
+            val title = (a.attr("title").ifBlank { a.attr("data-title") }
+                .ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }
+                .ifBlank { a.parent()?.text().orEmpty() }).replace(Regex("\\s+"), " ").trim()
             val poster = img?.let { image ->
-                val raw = listOf("data-src", "data-original", "src").firstNotNullOfOrNull { key ->
+                val raw = listOf("data-src", "data-original", "data-lazy-src", "src").firstNotNullOfOrNull { key ->
                     image.attr(key).takeIf { value -> value.isNotBlank() }
                 }.orEmpty()
-                when {
-                    raw.startsWith("http") -> raw
-                    raw.startsWith("//") -> "https:$raw"
-                    raw.isNotBlank() -> LORD_FILM + raw.trimStart('/')
-                    else -> ""
-                }
+                if (raw.isBlank() || raw.startsWith("data:")) "" else
+                    runCatching { java.net.URI(finalUrl).resolve(raw).toString() }.getOrDefault("")
             }.orEmpty()
             if (title.length < 2 || title.length > 130) continue
             if (title.lowercase() in listOf("войти", "регистрация", "главная", "контакты", "правообладателям")) continue
-            if (found.size < 80) found.putIfAbsent(href, Film(title, href, poster))
+            if (found.size < 100) found.putIfAbsent(href, Film(title, href, poster))
         }
         if (found.size >= 12) break
     }
@@ -225,7 +239,7 @@ class MainActivity : ComponentActivity() {
                         films = loadFilms(search)
                         if (films.isEmpty()) error = "Не удалось получить каталог. Попробуйте обновить страницу или изменить запрос."
                     } catch (e: Exception) {
-                        error = "Не удалось загрузить каталог. Проверьте подключение и повторите попытку."
+                        error = "Сайт не ответил или изменил адрес каталога. Проверьте подключение и повторите попытку."
                     } finally {
                         loading = false
                     }
