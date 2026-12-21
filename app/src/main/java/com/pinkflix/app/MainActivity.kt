@@ -77,6 +77,7 @@ private val Pink = Color(0xFFF542A6)
 private val Soft = Color(0xFFB7AEBB)
 
 private data class Film(val title: String, val url: String, val poster: String)
+private data class PlayerSource(val url: String, val referer: String, val label: String, val score: Int = 0)
 
 private val blockedAdHosts = listOf(
     "doubleclick.net", "googlesyndication.com", "googleadservices.com",
@@ -197,99 +198,122 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
 }
 
 
-private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withContext(Dispatchers.IO) {
-    val doc = Jsoup.connect(filmUrl)
-        .userAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
-        .referrer(LORD_FILM)
-        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.7,en;q=0.6")
-        .timeout(30000).followRedirects(true).get()
-
-    val pageHost = java.net.URI(filmUrl).host?.lowercase().orEmpty()
-    val candidates = LinkedHashMap<String, Int>()
+private suspend fun resolvePlayerUrls(filmUrl: String, filmTitle: String): List<PlayerSource> = withContext(Dispatchers.IO) {
+    val userAgent = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    val candidates = LinkedHashMap<String, PlayerSource>()
     val socialHosts = setOf("vk.com", "www.vk.com", "m.vk.com", "ok.ru", "www.ok.ru",
         "facebook.com", "www.facebook.com", "youtube.com", "www.youtube.com",
         "t.me", "telegram.me", "instagram.com", "www.instagram.com")
     val forbiddenPaths = listOf("/login", "/feed", "/groups", "/club", "/id", "/join", "/registration")
 
-    fun addCandidate(rawValue: String, base: String, score: Int, explicitPlayer: Boolean) {
+    fun addCandidate(rawValue: String, base: String, referer: String, label: String, score: Int, explicitPlayer: Boolean) {
         val raw = rawValue.trim().replace("&amp;", "&").replace("\\/", "/")
             .trim('"', '\'', '(', ')', '[', ']', ',')
-        if (raw.isBlank() || raw.startsWith("javascript:", true) ||
-            raw.startsWith("data:", true) || isAdUrl(raw)) return
+        if (raw.isBlank() || raw.startsWith("javascript:", true) || raw.startsWith("data:", true) || isAdUrl(raw)) return
         val absolute = runCatching { java.net.URI(base).resolve(raw).toString() }.getOrDefault("")
         if (!(absolute.startsWith("https://", true) || absolute.startsWith("http://", true)) || isAdUrl(absolute)) return
         val uri = runCatching { java.net.URI(absolute) }.getOrNull() ?: return
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path?.lowercase().orEmpty()
-        if (host.isBlank() || host == pageHost) return
-
-        // Never treat a social-network homepage/profile/community as a movie player.
+        val baseHost = runCatching { java.net.URI(base).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (host.isBlank() || host == baseHost) return
         if (host in socialHosts) {
-            val validVkEmbed = host.endsWith("vk.com") &&
-                (path.endsWith("/video_ext.php") || path.startsWith("/video"))
+            val validVkEmbed = host.endsWith("vk.com") && (path.endsWith("/video_ext.php") || path.startsWith("/video"))
             if (!validVkEmbed) return
         }
         if (forbiddenPaths.any { path == it || path.startsWith("$it/") }) return
-
-        val playerPath = listOf("/embed", "/player", "/video", "/stream", "/iframe", "video_ext.php")
-            .any { path.contains(it) }
-        val playerHost = listOf("nextembed", "kodik", "alloha", "collaps", "videocdn", "hdvb", "bazon")
-            .any { host.contains(it) }
-        // Generic navigation links are not sources. A candidate must have an explicit player signal.
+        val playerPath = listOf("/embed", "/player", "/video", "/stream", "/iframe", "video_ext.php").any { path.contains(it) }
+        val playerHost = listOf("nextembed", "kodik", "alloha", "collaps", "videocdn", "hdvb", "bazon").any { host.contains(it) }
         if (!explicitPlayer && !playerPath && !playerHost) return
         val clean = uri.toASCIIString()
-        candidates[clean] = maxOf(candidates[clean] ?: Int.MIN_VALUE, score + if (playerPath || playerHost) 40 else 0)
+        val newScore = score + if (playerPath || playerHost) 40 else 0
+        val old = candidates[clean]
+        if (old == null || newScore > old.score) candidates[clean] = PlayerSource(clean, referer, label, newScore)
     }
 
-    // Only actual frame/media elements are accepted without additional heuristics.
-    val frameSelectors = listOf(
-        "iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-original]",
-        "video source[src]", "video[src]", "object[data]"
-    )
-    for (selector in frameSelectors) for (element in doc.select(selector)) {
-        val raw = listOf("src", "data-src", "data-lazy-src", "data-original", "data")
-            .firstNotNullOfOrNull { key -> element.attr(key).takeIf { it.isNotBlank() } } ?: continue
-        val hint = (element.attr("id") + " " + element.attr("class") + " " + raw).lowercase()
-        val explicit = listOf("player", "video", "embed", "film", "serial", "stream")
-            .any { hint.contains(it) }
-        addCandidate(raw, filmUrl, if (explicit) 160 else 110, explicit)
-    }
-
-    // Alternative player tabs: inspect only controls explicitly identified as player controls.
-    val alternateSelectors = listOf("[data-player]", "[data-embed]", "[data-video]", "[data-url]", "[data-src]")
-    for (element in doc.select(alternateSelectors.joinToString(","))) {
-        val hint = (element.text() + " " + element.attr("id") + " " +
-            element.attr("class") + " " + element.attributes().toString()).lowercase()
-        val explicit = listOf("плеер", "player", "смотреть", "видео", "online", "embed", "video")
-            .any { hint.contains(it) }
-        if (!explicit) continue
-        for (key in listOf("data-player", "data-embed", "data-video", "data-url", "data-src")) {
-            val value = element.attr(key)
-            if (value.isBlank()) continue
-            val matches = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
-                .findAll(value)
-            for (match in matches) addCandidate(match.value, filmUrl, 150, true)
-            if (value.startsWith("http", true) || value.startsWith("//") || value.startsWith("/")) {
-                addCandidate(value, filmUrl, 150, true)
+    fun parsePlayerPage(html: org.jsoup.nodes.Document, pageUrl: String, referer: String, label: String, priority: Int) {
+        val frameSelectors = listOf("iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-original]",
+            "video source[src]", "video[src]", "object[data]")
+        for (selector in frameSelectors) for (element in html.select(selector)) {
+            val raw = listOf("src", "data-src", "data-lazy-src", "data-original", "data")
+                .firstNotNullOfOrNull { key -> element.attr(key).takeIf { it.isNotBlank() } } ?: continue
+            val hint = (element.attr("id") + " " + element.attr("class") + " " + raw).lowercase()
+            val explicit = listOf("player", "video", "embed", "film", "serial", "stream").any { hint.contains(it) }
+            addCandidate(raw, pageUrl, referer, label, priority + if (explicit) 60 else 10, explicit)
+        }
+        val alternateSelectors = listOf("[data-player]", "[data-embed]", "[data-video]", "[data-url]", "[data-src]")
+        for (element in html.select(alternateSelectors.joinToString(","))) {
+            val hint = (element.text() + " " + element.attr("id") + " " + element.attr("class") + " " + element.attributes()).lowercase()
+            val explicit = listOf("плеер", "player", "смотреть", "видео", "online", "embed", "video").any { hint.contains(it) }
+            if (!explicit) continue
+            for (key in listOf("data-player", "data-embed", "data-video", "data-url", "data-src")) {
+                val value = element.attr(key)
+                if (value.isBlank()) continue
+                val matches = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""").findAll(value)
+                for (match in matches) addCandidate(match.value, pageUrl, referer, label, priority + 50, true)
+                if (value.startsWith("http", true) || value.startsWith("//") || value.startsWith("/"))
+                    addCandidate(value, pageUrl, referer, label, priority + 50, true)
+            }
+        }
+        val scriptPattern = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
+        for (script in html.select("script:not([src])")) {
+            val scriptText = script.data().ifBlank { script.html() }
+            for (match in scriptPattern.findAll(scriptText)) {
+                val value = match.value
+                val lower = value.lowercase()
+                val explicit = listOf("player", "embed", "video", "stream", "nextembed", "alloha", "kodik", "collaps").any { lower.contains(it) }
+                if (explicit) addCandidate(value, pageUrl, referer, label, priority, true)
             }
         }
     }
 
-    // Inline scripts are accepted only when the URL itself identifies a player service/path.
-    val scriptUrlPattern = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
-    for (script in doc.select("script:not([src])")) {
-        val scriptText = script.data().ifBlank { script.html() }
-        for (match in scriptUrlPattern.findAll(scriptText)) {
-            val value = match.value
-            val lower = value.lowercase()
-            val explicit = listOf("player", "embed", "video", "stream", "nextembed", "alloha", "kodik", "collaps")
-                .any { lower.contains(it) }
-            if (explicit) addCandidate(value, filmUrl, 90, true)
-        }
+    // First source: selected LordFilm page.
+    runCatching {
+        val doc = Jsoup.connect(filmUrl).userAgent(userAgent).referrer(LORD_FILM)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .timeout(25000).followRedirects(true).get()
+        parsePlayerPage(doc, filmUrl, filmUrl, "LordFilm", 160)
     }
 
-    candidates.entries.sortedByDescending { it.value }.map { it.key }.distinct().take(8)
+    // Second source: search KinoGo by the film title, then inspect the matching result's player.
+    // If Cloudflare or the site's markup prevents extraction, expose its search page as a manual fallback.
+    val kinogoBase = "https://kinogo.online/"
+    val kinogoSearch = kinogoBase + "?do=search&subaction=search&story=" +
+        java.net.URLEncoder.encode(filmTitle, "UTF-8")
+    var kinogoPageFound = false
+    runCatching {
+        val searchDoc = Jsoup.connect(kinogoSearch).userAgent(userAgent).referrer(kinogoBase)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .timeout(20000).followRedirects(true).get()
+        val normalizedTitle = filmTitle.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        val resultLinks = searchDoc.select(".shortstory a[href], .shortstory-title a[href], article a[href], .movie-item a[href], .th-item a[href], a[href]")
+        val matching = resultLinks.mapNotNull { link ->
+            val href = link.absUrl("href")
+            val title = (link.attr("title").ifBlank { link.text() }.ifBlank { link.selectFirst("img")?.attr("alt").orEmpty() })
+                .lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+            val uri = runCatching { java.net.URI(href) }.getOrNull() ?: return@mapNotNull null
+            if (uri.host?.lowercase() != "kinogo.online" || uri.path.isNullOrBlank() || uri.path == "/" ||
+                href.contains("do=search") || title.length < 3) return@mapNotNull null
+            val score = if (title == normalizedTitle) 100 else if (title.contains(normalizedTitle) || normalizedTitle.contains(title)) 70 else {
+                val words = normalizedTitle.split(" ").filter { it.length > 2 }.toSet()
+                if (words.isEmpty()) 0 else (words.intersect(title.split(" ").toSet()).size * 100 / words.size)
+            }
+            if (score >= 55) href to score else null
+        }.distinctBy { it.first }.sortedByDescending { it.second }.take(3)
+        for ((movieUrl, score) in matching) {
+            val movieDoc = Jsoup.connect(movieUrl).userAgent(userAgent).referrer(kinogoBase)
+                .timeout(20000).followRedirects(true).get()
+            parsePlayerPage(movieDoc, movieUrl, movieUrl, "KinoGo", 170 + score)
+            kinogoPageFound = true
+        }
+    }
+    // A real KinoGo search page remains available if direct parsing is blocked by its anti-bot layer.
+    if (!kinogoPageFound) {
+        val fallback = PlayerSource(kinogoSearch, kinogoBase, "KinoGo • поиск", -100)
+        candidates.putIfAbsent(fallback.url, fallback)
+    }
+
+    candidates.values.sortedByDescending { it.score }.distinctBy { it.url }.take(10)
 }
 class MainActivity : ComponentActivity() {
  @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -308,7 +332,7 @@ class MainActivity : ComponentActivity() {
    var history by remember { mutableStateOf(prefs.getString("last_url",null)?.let { Film(prefs.getString("last_title","Продолжить просмотр") ?: "Продолжить просмотр",it,prefs.getString("last_poster","") ?: "") }) }
    var films by remember { mutableStateOf<List<Film>>(emptyList()) }
    var selected by remember { mutableStateOf<Film?>(null) }
-   var playerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+   var playerUrls by remember { mutableStateOf<List<PlayerSource>>(emptyList()) }
    var playerIndex by remember { mutableIntStateOf(0) }
    var playerLoading by remember { mutableStateOf(false) }
    var playerError by remember { mutableStateOf<String?>(null) }
@@ -333,7 +357,7 @@ class MainActivity : ComponentActivity() {
    LaunchedEffect(selected?.url) {
     val f=selected ?: return@LaunchedEffect
     playerUrls=emptyList(); playerIndex=0; playerError=null; playerLoading=true
-    try { val embeds=resolvePlayerUrls(f.url); if(embeds.isEmpty()) playerError="На странице фильма не найден адрес видеоплеера." else playerUrls=embeds }
+    try { val embeds=resolvePlayerUrls(f.url,f.title); if(embeds.isEmpty()) playerError="На странице фильма не найден адрес видеоплеера." else playerUrls=embeds }
     catch(_:Exception) { playerError="Не удалось определить адрес видеоплеера." }
     finally { playerLoading=false }
    }
@@ -476,13 +500,13 @@ class MainActivity : ComponentActivity() {
            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse?=if(isAdUrl(request.url.toString()))WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(ByteArray(0)))else super.shouldInterceptRequest(view,request)
            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=request.url.scheme !in listOf("http","https")
           }
-          tag=playerUrls[playerIndex];loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))
-         }},modifier=Modifier.fillMaxSize(),update={v->if(v.tag!=playerUrls[playerIndex]){v.tag=playerUrls[playerIndex];v.loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))}})
+          tag=playerUrls[playerIndex].url;loadUrl(playerUrls[playerIndex].url,mapOf("Referer" to playerUrls[playerIndex].referer))
+         }},modifier=Modifier.fillMaxSize(),update={v->if(v.tag!=playerUrls[playerIndex].url){v.tag=playerUrls[playerIndex].url;v.loadUrl(playerUrls[playerIndex].url,mapOf("Referer" to playerUrls[playerIndex].referer))}})
          else->Text("Плеер готовится к запуску…",color=Color(0xFFB7A0D1),fontSize=12.sp)
         }
        }
        if(playerUrls.size>1) Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
-        Text("ИСТОЧНИК " + (playerIndex+1) + " ИЗ " + playerUrls.size,color=Color(0xFFAA9ABF),fontSize=9.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+        Text(playerUrls[playerIndex].label.uppercase() + " • " + (playerIndex+1) + " ИЗ " + playerUrls.size,color=Color(0xFFAA9ABF),fontSize=9.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
         Text("Другой источник  ›",color=Color(0xFFFF75B7),fontSize=11.sp,fontWeight=FontWeight.Bold,modifier=Modifier.clickable{playerIndex=(playerIndex+1)%playerUrls.size})
        }
        Row(Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=17.dp),verticalAlignment=Alignment.CenterVertically) {
