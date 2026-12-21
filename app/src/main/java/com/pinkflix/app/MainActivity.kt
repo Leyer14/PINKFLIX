@@ -16,6 +16,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -211,376 +216,181 @@ private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withConte
 }
 
 class MainActivity : ComponentActivity() {
-    @OptIn(ExperimentalFoundationApi::class)
-    @SuppressLint("SetJavaScriptEnabled")
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContent {
-            var query by remember { mutableStateOf("") }
-            var activeTab by remember { mutableStateOf("Главная") }
-            var favorites by remember { mutableStateOf(setOf<String>()) }
-            var films by remember { mutableStateOf<List<Film>>(emptyList()) }
-            var selected by remember { mutableStateOf<Film?>(null) }
-            var playerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
-            var playerIndex by remember { mutableIntStateOf(0) }
-            var playerLoading by remember { mutableStateOf(false) }
-            var playerError by remember { mutableStateOf<String?>(null) }
-            var loading by remember { mutableStateOf(false) }
-            var error by remember { mutableStateOf<String?>(null) }
-            var reloadKey by remember { mutableIntStateOf(0) }
-            val scope = rememberCoroutineScope()
-            val keyboard = LocalSoftwareKeyboardController.current
-
-            fun refresh(search: String = query) {
-                scope.launch {
-                    loading = true
-                    error = null
-                    try {
-                        films = loadFilms(search)
-                        if (films.isEmpty()) error = "Не удалось получить каталог. Попробуйте обновить страницу или изменить запрос."
-                    } catch (e: Exception) {
-                        error = "Сайт не ответил или изменил адрес каталога. Проверьте подключение и повторите попытку."
-                    } finally {
-                        loading = false
-                    }
-                }
-            }
-
-            LaunchedEffect(Unit) { refresh("") }
-            LaunchedEffect(selected?.url) {
-                val film = selected ?: return@LaunchedEffect
-                playerUrls = emptyList()
-                playerIndex = 0
-                playerError = null
-                playerLoading = true
-                try {
-                    // Open only the provider embed, never the full film page.
-                    val embeds = resolvePlayerUrls(film.url)
-                    if (embeds.isEmpty()) playerError = "На странице фильма не найден адрес видеоплеера."
-                    else playerUrls = embeds
-                } catch (_: Exception) {
-                    playerError = "Не удалось определить адрес видеоплеера. Попробуйте другой материал."
-                } finally {
-                    playerLoading = false
-                }
-            }
-            BackHandler(enabled = selected != null) { selected = null }
-
-            MaterialTheme(colorScheme = darkColorScheme(
-                background = Night, surface = Panel, primary = Pink,
-                onBackground = Color.White, onSurface = Color.White
-            )) {
-                Column(Modifier.fillMaxSize().background(Night)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (selected != null) {
-                            IconButton(onClick = { selected = null }) {
-                                Icon(Icons.Default.ArrowBack, "Назад", tint = Color.White)
-                            }
-                        } else {
-                            Box(
-                                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(
-                                    Brush.linearGradient(listOf(Pink, Color(0xFF81165D)))
-                                ),
-                                contentAlignment = Alignment.Center
-                            ) { Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(30.dp)) }
-                        }
-                        Spacer(Modifier.width(11.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("PINKFLIX", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 1.3.sp)
-                            Text(if (selected == null) "КИНОТЕАТР" else "ПРОСМОТР", color = Pink, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
-                        }
-                    }
-                    if (selected == null) {
-                        Column(Modifier.fillMaxSize()) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = query,
-                                    onValueChange = { query = it },
-                                    modifier = Modifier.weight(1f),
-                                    placeholder = { Text("Найти фильм или сериал", color = Soft, fontSize = 13.sp) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(18.dp),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { activeTab = "Поиск"; refresh(); keyboard?.hide() }),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Pink, unfocusedBorderColor = Color(0xFF302633),
-                                        focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                                        cursorColor = Pink, focusedContainerColor = Panel, unfocusedContainerColor = Panel
-                                    )
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                FilledIconButton(
-                                    onClick = { activeTab = "Поиск"; refresh(); keyboard?.hide() },
-                                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Pink)
-                                ) { Icon(Icons.Default.Search, "Поиск", tint = Color.White) }
-                            }
-                            val visibleFilms = if (activeTab == "Избранное") films.filter { it.url in favorites } else films
-                            LazyColumn(
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                contentPadding = PaddingValues(bottom = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(18.dp)
-                            ) {
-                                if (activeTab == "Главная" && query.isBlank() && films.isNotEmpty()) {
-                                    item {
-                                        val hero = films.first()
-                                        Box(
-                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                                                .height(250.dp).clip(RoundedCornerShape(24.dp))
-                                                .background(Panel).clickable { selected = hero }
-                                        ) {
-                                            if (hero.poster.isNotBlank()) AsyncImage(
-                                                model = hero.poster, contentDescription = hero.title,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                            Box(Modifier.fillMaxSize().background(
-                                                Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE09070B)), startY = 80f)
-                                            ))
-                                            Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-                                                Text("ВЫБОР PINKFLIX", color = Pink, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                                                Spacer(Modifier.height(6.dp))
-                                                Text(hero.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                Spacer(Modifier.height(12.dp))
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Button(
-                                                        onClick = { selected = hero },
-                                                        colors = ButtonDefaults.buttonColors(containerColor = Pink),
-                                                        shape = RoundedCornerShape(13.dp),
-                                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text("Смотреть")
-                                                    }
-                                                    Spacer(Modifier.width(10.dp))
-                                                    Text("Фильмы и сериалы", color = Soft, fontSize = 11.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                item {
-                                    Column {
-                                        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    when (activeTab) {
-                                                        "Избранное" -> "МОЁ ИЗБРАННОЕ"
-                                                        "Каталог" -> "ВЕСЬ КАТАЛОГ"
-                                                        "Поиск" -> "РЕЗУЛЬТАТЫ ПОИСКА"
-                                                        else -> "СЕЙЧАС СМОТРЯТ"
-                                                    },
-                                                    color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = .5.sp
-                                                )
-                                                Text(if (activeTab == "Избранное") "Сохранённые фильмы" else "Подборка фильмов и сериалов", color = Soft, fontSize = 11.sp)
-                                            }
-                                            if (loading) CircularProgressIndicator(Modifier.size(20.dp), color = Pink, strokeWidth = 2.dp)
-                                        }
-                                        Spacer(Modifier.height(12.dp))
-                                        Row(
-                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            listOf("Все", "Фильмы", "Сериалы", "Новинки", "Популярное").forEachIndexed { index, label ->
-                                                Surface(
-                                                    onClick = { activeTab = if (index == 0) "Каталог" else "Каталог" },
-                                                    shape = RoundedCornerShape(50),
-                                                    color = if (index == 0) Pink else Panel,
-                                                    border = if (index == 0) null else androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF332936))
-                                                ) {
-                                                    Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if (activeTab == "Главная" && query.isBlank()) {
-                                    item {
-                                        Column {
-                                            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Text("Популярное", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                                Spacer(Modifier.weight(1f))
-                                                Text("Смотреть всё", color = Pink, fontSize = 11.sp, modifier = Modifier.clickable { activeTab = "Каталог" })
-                                            }
-                                            Spacer(Modifier.height(10.dp))
-                                            LazyRow(
-                                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                items(films.take(12), key = { it.url }) { film ->
-                                                    Column(Modifier.width(132.dp)) {
-                                                        Box(
-                                                            Modifier.fillMaxWidth().height(184.dp).clip(RoundedCornerShape(16.dp))
-                                                                .background(Panel).clickable { selected = film }
-                                                        ) {
-                                                            if (film.poster.isNotBlank()) AsyncImage(model = film.poster, contentDescription = film.title, modifier = Modifier.fillMaxSize())
-                                                            Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).size(30.dp).clip(RoundedCornerShape(50)).background(Pink), contentAlignment = Alignment.Center) {
-                                                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                                            }
-                                                            IconButton(onClick = { favorites = if (film.url in favorites) favorites - film.url else favorites + film.url }, modifier = Modifier.align(Alignment.TopEnd).padding(3.dp)) {
-                                                                Icon(if (film.url in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "В избранное", tint = if (film.url in favorites) Pink else Color.White)
-                                                            }
-                                                        }
-                                                        Spacer(Modifier.height(7.dp))
-                                                        Text(film.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if (visibleFilms.isEmpty() && !loading) {
-                                    item {
-                                        Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Icon(Icons.Default.Bookmark, null, tint = Pink, modifier = Modifier.size(38.dp))
-                                            Spacer(Modifier.height(10.dp))
-                                            Text(if (activeTab == "Избранное") "Пока ничего не сохранено" else (error ?: "Ничего не найдено"), color = Soft, fontSize = 13.sp)
-                                            if (activeTab == "Избранное") Text("Нажимайте сердечко на постерах", color = Soft, fontSize = 11.sp)
-                                            else if (error != null) TextButton(onClick = { refresh() }) { Text("Повторить", color = Pink) }
-                                        }
-                                    }
-                                } else {
-                                    items(visibleFilms, key = { it.url }) { film ->
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                                                .clip(RoundedCornerShape(16.dp)).background(Panel)
-                                                .clickable { selected = film }.padding(9.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(Modifier.size(width = 82.dp, height = 112.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF241C28))) {
-                                                if (film.poster.isNotBlank()) AsyncImage(model = film.poster, contentDescription = film.title, modifier = Modifier.fillMaxSize())
-                                            }
-                                            Spacer(Modifier.width(13.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(film.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                                Spacer(Modifier.height(7.dp))
-                                                Text("ФИЛЬМ • PINKFLIX", color = Pink, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                                                Spacer(Modifier.height(9.dp))
-                                                Text("Открыть просмотр  ›", color = Soft, fontSize = 11.sp)
-                                            }
-                                            IconButton(onClick = { favorites = if (film.url in favorites) favorites - film.url else favorites + film.url }) {
-                                                Icon(if (film.url in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "В избранное", tint = if (film.url in favorites) Pink else Soft)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().background(Color(0xFF120E15))
-                                    .padding(start = 8.dp, end = 8.dp, top = 9.dp, bottom = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceAround,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf("Главная", "Каталог", "Избранное", "Поиск").forEach { tab ->
-                                    val chosen = activeTab == tab
-                                    Column(
-                                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                                            .clickable { activeTab = tab; if (tab == "Поиск") keyboard?.show() }
-                                            .padding(vertical = 5.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Icon(
-                                            when (tab) {
-                                                "Главная" -> Icons.Default.Home
-                                                "Каталог" -> Icons.Default.Movie
-                                                "Избранное" -> Icons.Default.Favorite
-                                                else -> Icons.Default.Search
-                                            },
-                                            contentDescription = tab,
-                                            tint = if (chosen) Pink else Soft,
-                                            modifier = Modifier.size(21.dp)
-                                        )
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(tab, color = if (chosen) Pink else Soft, fontSize = 10.sp, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        val film = selected!!
-                        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 14.dp)) {
-                                if (film.poster.isNotBlank()) {
-                                    AsyncImage(model = film.poster, contentDescription = film.title,
-                                        modifier = Modifier.size(width = 76.dp, height = 108.dp).clip(RoundedCornerShape(12.dp)))
-                                }
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(film.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-                                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    Spacer(Modifier.height(6.dp))
-                                    Text("СМОТРИТЕ В PINKFLIX", color = Pink, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                                }
-                            }
-                            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp)).background(Color.Black),
-                                contentAlignment = Alignment.Center) {
-                                when {
-                                    playerLoading -> CircularProgressIndicator(color = Pink)
-                                    playerError != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(22.dp)) { Text(playerError!!, color = Soft, fontSize = 13.sp) }
-                                    playerUrls.getOrNull(playerIndex) != null -> AndroidView(
-                                        modifier = Modifier.fillMaxSize(),
-                                        factory = { context ->
-                                            WebView(context).apply {
-                                                settings.javaScriptEnabled = true
-                                                settings.domStorageEnabled = true
-                                                settings.databaseEnabled = true
-                                                settings.userAgentString = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                                                settings.loadsImagesAutomatically = true
-                                                settings.mediaPlaybackRequiresUserGesture = false
-                                                settings.javaScriptCanOpenWindowsAutomatically = false
-                                                settings.setSupportMultipleWindows(false)
-                                                settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                                CookieManager.getInstance().setAcceptCookie(true)
-                                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                                webChromeClient = WebChromeClient()
-                                                webViewClient = object : WebViewClient() {
-                                                    override fun onPageFinished(view: WebView, url: String) { super.onPageFinished(view, url) }
-                                                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                                        super.onReceivedError(view, request, error)
-                                                        if (request.isForMainFrame) scope.launch {
-                                                            if (playerIndex < playerUrls.lastIndex) playerIndex += 1
-                                                            else playerError = "Не удалось открыть найденные видеоплееры. Возможно, видеохостинг временно недоступен."
-                                                        }
-                                                    }
-                                                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                                        return if (isAdUrl(request.url.toString())) WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                                        else super.shouldInterceptRequest(view, request)
-                                                    }
-                                                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                                        return request.url.scheme !in listOf("http", "https")
-                                                    }
-                                                }
-                                                tag = playerUrls[playerIndex]
-                                                loadUrl(playerUrls[playerIndex], mapOf("Referer" to film.url))
-                                            }
-                                        },
-                                        update = { view ->
-                                            if (view.tag != playerUrls[playerIndex]) {
-                                                view.tag = playerUrls[playerIndex]
-                                                view.loadUrl(playerUrls[playerIndex], mapOf("Referer" to film.url))
-                                            }
-                                        }
-                                    )
-                                    else -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(22.dp)) {
-                                        Icon(Icons.Default.PlayArrow, null, tint = Pink, modifier = Modifier.size(42.dp))
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(playerError ?: "Плеер пока недоступен", color = Soft, fontSize = 13.sp)
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            Text("ПРИЯТНОГО ПРОСМОТРА", color = Pink, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                            Text("В приложении открывается встроенный плеер источника, без страницы каталога сайта. Чтобы вернуться к каталогу, нажмите стрелку назад.",
-                                color = Soft, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                        }
-                    }
-                }
-            }
-        }
+ @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+ @SuppressLint("SetJavaScriptEnabled")
+ override fun onCreate(savedInstanceState: Bundle?) {
+  super.onCreate(savedInstanceState)
+  window.statusBarColor=android.graphics.Color.rgb(9,7,17)
+  window.navigationBarColor=android.graphics.Color.rgb(9,7,17)
+  setContent {
+   val ctx=LocalContext.current
+   val prefs=remember { ctx.getSharedPreferences("pinkflix_ui",0) }
+   var query by remember { mutableStateOf("") }
+   var tab by remember { mutableStateOf("Главная") }
+   var genre by remember { mutableStateOf("Все") }
+   var favorites by remember { mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
+   var history by remember { mutableStateOf(prefs.getString("last_url",null)?.let { Film(prefs.getString("last_title","Продолжить просмотр") ?: "Продолжить просмотр",it,prefs.getString("last_poster","") ?: "") }) }
+   var films by remember { mutableStateOf<List<Film>>(emptyList()) }
+   var selected by remember { mutableStateOf<Film?>(null) }
+   var playerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+   var playerIndex by remember { mutableIntStateOf(0) }
+   var playerLoading by remember { mutableStateOf(false) }
+   var playerError by remember { mutableStateOf<String?>(null) }
+   var loading by remember { mutableStateOf(false) }
+   var error by remember { mutableStateOf<String?>(null) }
+   val scope= rememberCoroutineScope()
+   val keyboard=LocalSoftwareKeyboardController.current
+   LaunchedEffect(favorites) { prefs.edit().putStringSet("favorites",favorites.toSet()).apply() }
+   fun openFilm(f:Film) {
+    selected=f; history=f
+    prefs.edit().putString("last_url",f.url).putString("last_title",f.title).putString("last_poster",f.poster).apply()
+   }
+   fun refresh(search:String=query) {
+    scope.launch {
+     loading=true; error=null
+     try { films=loadFilms(search); if(films.isEmpty()) error="Не удалось получить каталог. Попробуйте обновить страницу." }
+     catch(_:Exception) { error="Сайт не ответил. Проверьте подключение и повторите попытку." }
+     finally { loading=false }
     }
+   }
+   LaunchedEffect(Unit) { refresh("") }
+   LaunchedEffect(selected?.url) {
+    val f=selected ?: return@LaunchedEffect
+    playerUrls=emptyList(); playerIndex=0; playerError=null; playerLoading=true
+    try { val embeds=resolvePlayerUrls(f.url); if(embeds.isEmpty()) playerError="На странице фильма не найден адрес видеоплеера." else playerUrls=embeds }
+    catch(_:Exception) { playerError="Не удалось определить адрес видеоплеера." }
+    finally { playerLoading=false }
+   }
+   BackHandler(enabled=selected!=null) { selected=null }
+   MaterialTheme(colorScheme=darkColorScheme(background=Color(0xFF090711),surface=Color(0xFF171326),surfaceVariant=Color(0xFF211A32),primary=Color(0xFFFF4FA3),secondary=Color(0xFF9B4DFF),onBackground=Color.White,onSurface=Color.White)) {
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF120B22),Color(0xFF090711),Color(0xFF090711))))) {
+     if(selected==null) {
+      Column(Modifier.fillMaxSize()) {
+       Row(Modifier.fillMaxWidth().padding(start=19.dp,end=16.dp,top=15.dp,bottom=11.dp),verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(Brush.linearGradient(listOf(Color(0xFFFF4FA3),Color(0xFF8B4DFF)))),contentAlignment=Alignment.Center) { Icon(Icons.Default.PlayArrow,null,tint=Color.White,modifier=Modifier.size(30.dp)) }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+         Text("PINKFLIX",color=Color.White,fontSize=22.sp,fontWeight=FontWeight.Black,letterSpacing=1.7.sp)
+         Text(when(tab){"Главная"->"ТВОЙ МИР КИНО";"Каталог"->"ОТКРОЙ НОВОЕ";"Поиск"->"НАЙДИ СВОЮ ИСТОРИЮ";"Избранное"->"ТВОЯ КОЛЛЕКЦИЯ";else->"ПРОФИЛЬ"},color=Color(0xFFB89ACF),fontSize=8.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp)
+        }
+        IconButton(onClick={refresh("")},enabled=!loading) { if(loading) CircularProgressIndicator(Modifier.size(18.dp),color=Color(0xFFFF4FA3),strokeWidth=2.dp) else Icon(Icons.Default.Refresh,"Обновить",tint=Color(0xFFD8C5EA)) }
+       }
+       if(tab=="Главная" || tab=="Каталог" || tab=="Поиск") {
+        OutlinedTextField(value=query,onValueChange={query=it},modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=5.dp),
+         placeholder={Text("Фильм, сериал или актёр…",color=Color(0xFF9385A7),fontSize=13.sp)},
+         leadingIcon={Icon(Icons.Default.Search,null,tint=Color(0xFFFF75B7))},
+         trailingIcon={if(query.isNotEmpty()) IconButton(onClick={query="";if(tab=="Поиск")refresh("")}){Text("×",color=Color.White,fontSize=22.sp)}},
+         singleLine=true,shape=RoundedCornerShape(19.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+         keyboardActions=KeyboardActions(onSearch={tab="Поиск";refresh();keyboard?.hide()}),
+         colors=OutlinedTextFieldDefaults.colors(focusedBorderColor=Color(0xFFB65CFF),unfocusedBorderColor=Color(0xFF453452),focusedTextColor=Color.White,unfocusedTextColor=Color.White,cursorColor=Color(0xFFFF4FA3),focusedContainerColor=Color(0xAA211A32),unfocusedContainerColor=Color(0x88211A32)))
+       }
+       when(tab) {
+        "Избранное" -> {
+         val saved=films.filter{it.url in favorites}
+         Column(Modifier.weight(1f)) {
+          ScreenTitle("Избранное","Твоя личная коллекция")
+          if(saved.isEmpty()) EmptyPanel("Здесь пока пусто","Добавляй фильмы в избранное с помощью сердечка.")
+          else LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+           items(saved,key={it.url}) { f -> PosterCard(f,true,{openFilm(f)},{favorites=favorites-f.url}) }
+          }
+         }
+        }
+        "Профиль" -> {
+         Column(Modifier.weight(1f).fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+          Spacer(Modifier.height(32.dp))
+          Box(Modifier.size(90.dp).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(Color(0xFFFF4FA3),Color(0xFF8B4DFF)))),contentAlignment=Alignment.Center){Icon(Icons.Default.PlayArrow,null,tint=Color.White,modifier=Modifier.size(52.dp))}
+          Spacer(Modifier.height(16.dp));Text("PINKFLIX",color=Color.White,fontSize=25.sp,fontWeight=FontWeight.Black,letterSpacing=2.sp)
+          Text("ТВОЙ ПЕРСОНАЛЬНЫЙ КИНОТЕАТР",color=Color(0xFFB89ACF),fontSize=9.sp,letterSpacing=1.3.sp)
+          Spacer(Modifier.height(25.dp));InfoPanel("Избранное",favorites.size.toString()+" сохранённых");InfoPanel("Каталог",films.size.toString()+" материалов");InfoPanel("Дизайн","Modern Glass")
+         }
+        }
+        else -> {
+         LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(bottom=18.dp),verticalArrangement=Arrangement.spacedBy(21.dp)) {
+          if(tab=="Главная" && query.isBlank() && films.isNotEmpty()) {
+           item { val hero=films.first(); HeroCard(hero, {openFilm(hero)}, {favorites=if(hero.url in favorites)favorites-hero.url else favorites+hero.url},hero.url in favorites) }
+           if(history!=null) item { Column { SectionTitle("Продолжить просмотр","Вернуться к последнему фильму"); HistoryCard(history!!){openFilm(history!!)} } }
+           item { GenreStrip(genre){genre=it} }
+           item { Column { SectionTitle("Популярное","Подборка фильмов и сериалов","Все"){tab="Каталог"}; LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)){items(films.take(12),key={it.url}){f->PosterCard(f,f.url in favorites,{openFilm(f)},{favorites=if(f.url in favorites)favorites-f.url else favorites+f.url},true)}} } }
+           item { Column { SectionTitle("Новые открытия","Истории для твоего вечера"); LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)){items(films.drop(12).take(12),key={it.url}){f->PosterCard(f,f.url in favorites,{openFilm(f)},{favorites=if(f.url in favorites)favorites-f.url else favorites+f.url},true)}} } }
+          } else {
+           item { ScreenTitle(if(tab=="Поиск")"Результаты поиска" else "Каталог",if(query.isNotBlank())"По запросу «"+query+"»" else "Выбирай, что посмотреть сегодня"); GenreStrip(genre){genre=it} }
+          }
+          if(tab!="Главная" || query.isNotBlank()) {
+           if(films.isEmpty()&&!loading) item { EmptyPanel(error ?: "Пока ничего не найдено","Измени запрос или обнови каталог."){refresh()} }
+           else { item { SectionTitle("Все материалы",films.size.toString()+" найдено") }; items(films,key={it.url}){f->FilmRowCard(f,f.url in favorites,{openFilm(f)},{favorites=if(f.url in favorites)favorites-f.url else favorites+f.url})} }
+          }
+          if(tab=="Главная"&&films.isEmpty()&&!loading) item { EmptyPanel(error ?: "Каталог пока пуст","Проверь подключение и попробуй ещё раз."){refresh("")} }
+         }
+        }
+       }
+       Row(Modifier.fillMaxWidth().padding(horizontal=9.dp,vertical=8.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xF21A1429)).padding(vertical=7.dp),horizontalArrangement=Arrangement.SpaceAround,verticalAlignment=Alignment.CenterVertically) {
+        listOf("Главная","Каталог","Поиск","Избранное","Профиль").forEach { t ->
+         val active=tab==t
+         Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable{tab=t;if(t=="Поиск")keyboard?.show()else keyboard?.hide()}.padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+          Icon(when(t){"Главная"->Icons.Default.Home;"Каталог"->Icons.Default.Movie;"Поиск"->Icons.Default.Search;"Избранное"->Icons.Default.Favorite;else->Icons.Default.Bookmark},tint=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),modifier=Modifier.size(20.dp))
+          Text(t,color=if(active)Color(0xFFFF75B7)else Color(0xFF9385A7),fontSize=8.sp,fontWeight=if(active)FontWeight.Bold else FontWeight.Medium,maxLines=1)
+          if(active) Box(Modifier.padding(top=3.dp).size(4.dp).clip(CircleShape).background(Color(0xFFB66BFF)))
+         }
+        }
+       }
+      }
+     } else {
+      val film=selected!!
+      Column(Modifier.fillMaxSize()) {
+       Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+        IconButton(onClick={selected=null}){Icon(Icons.Default.ArrowBack,"Назад",tint=Color.White)}
+        Column(Modifier.weight(1f)){Text("СЕЙЧАС СМОТРИМ",color=Color(0xFFFF75B7),fontSize=9.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp);Text(film.title,color=Color.White,fontSize=15.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)}
+        IconButton(onClick={favorites=if(film.url in favorites)favorites-film.url else favorites+film.url}){Icon(if(film.url in favorites)Icons.Default.Favorite else Icons.Default.FavoriteBorder,null,tint=Color(0xFFFF75B7))}
+       }
+       if(film.poster.isNotBlank()) Box(Modifier.fillMaxWidth().height(112.dp)) {
+        AsyncImage(model=film.poster,contentDescription=film.title,modifier=Modifier.fillMaxSize().alpha(.25f))
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xFF090711)))))
+        Text(film.title,Modifier.align(Alignment.BottomStart).padding(16.dp),color=Color.White,fontSize=18.sp,fontWeight=FontWeight.ExtraBold,maxLines=2)
+       }
+       Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal=9.dp).clip(RoundedCornerShape(22.dp)).background(Color.Black),contentAlignment=Alignment.Center) {
+        when {
+         playerLoading->CircularProgressIndicator(color=Color(0xFFFF4FA3))
+         playerError!=null->Text(playerError!!,Modifier.padding(24.dp),color=Color(0xFFB7A0D1),textAlign=TextAlign.Center,fontSize=13.sp)
+         playerUrls.getOrNull(playerIndex)!=null->AndroidView(Modifier.fillMaxSize(),factory={ c->WebView(c).apply{
+          settings.javaScriptEnabled=true;settings.domStorageEnabled=true;settings.databaseEnabled=true
+          settings.userAgentString="Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+          settings.loadsImagesAutomatically=true;settings.mediaPlaybackRequiresUserGesture=false
+          settings.javaScriptCanOpenWindowsAutomatically=false;settings.setSupportMultipleWindows(false);settings.cacheMode=WebSettings.LOAD_DEFAULT
+          CookieManager.getInstance().setAcceptCookie(true);CookieManager.getInstance().setAcceptThirdPartyCookies(this,true)
+          webChromeClient=WebChromeClient()
+          webViewClient=object:WebViewClient(){
+           override fun onReceivedError(view:WebView,request:WebResourceRequest,err:WebResourceError){super.onReceivedError(view,request,err);if(request.isForMainFrame)scope.launch{if(playerIndex<playerUrls.lastIndex)playerIndex++ else playerError="Не удалось открыть найденные видеоплееры. Возможно, видеохостинг временно недоступен."}}
+           override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse?=if(isAdUrl(request.url.toString()))WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(ByteArray(0)))else super.shouldInterceptRequest(view,request)
+           override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=request.url.scheme !in listOf("http","https")
+          }
+          tag=playerUrls[playerIndex];loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))
+         }},update={v->if(v.tag!=playerUrls[playerIndex]){v.tag=playerUrls[playerIndex];v.loadUrl(playerUrls[playerIndex],mapOf("Referer" to film.url))}})
+         else->Text("Плеер загружается…",color=Color(0xFFB7A0D1))
+        }
+       }
+       Text("ПРИЯТНОГО ПРОСМОТРА",Modifier.fillMaxWidth().padding(17.dp),color=Color(0xFFFF75B7),fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp,textAlign=TextAlign.Center)
+      }
+     }
+    }
+   }
+  }
+ }
 }
+
+@Composable private fun ScreenTitle(title:String,subtitle:String){Column(Modifier.padding(horizontal=18.dp,vertical=10.dp)){Text(title,color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Black);Text(subtitle,color=Color(0xFFAA9ABF),fontSize=11.sp)}}
+@Composable private fun SectionTitle(title:String,subtitle:String,action:String?=null,onAction:(()->Unit)?=null){Row(Modifier.fillMaxWidth().padding(horizontal=18.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(title,color=Color.White,fontSize=18.sp,fontWeight=FontWeight.ExtraBold);Text(subtitle,color=Color(0xFF9F91B3),fontSize=10.sp)};if(action!=null)Text(action,color=Color(0xFFFF75B7),fontSize=11.sp,fontWeight=FontWeight.Bold,modifier=Modifier.clickable{onAction?.invoke()})}}
+@Composable private fun HeroCard(f:Film,onOpen:()->Unit,onFavorite:()->Unit,saved:Boolean){
+ Box(Modifier.fillMaxWidth().padding(horizontal=16.dp).height(292.dp).clip(RoundedCornerShape(27.dp)).background(Color(0xFF241A35)).clickable(onClick=onOpen)){
+  if(f.poster.isNotBlank())AsyncImage(model=f.poster,contentDescription=f.title,modifier=Modifier.fillMaxSize())
+  Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x22090711),.4f to Color(0x44090711),1f to Color(0xF5090711))))
+  Text("✦ ВЫБОР PINKFLIX",Modifier.align(Alignment.TopStart).padding(15.dp).clip(RoundedCornerShape(50)).background(Color(0xAA9B4DFF)).padding(horizontal=12.dp,vertical=7.dp),color=Color.White,fontSize=9.sp,fontWeight=FontWeight.Black)
+  IconButton(onClick=onFavorite,modifier=Modifier.align(Alignment.TopEnd).padding(8.dp).clip(CircleShape).background(Color(0x88201730))){Icon(if(saved)Icons.Default.Favorite else Icons.Default.FavoriteBorder,null,tint=if(saved)Color(0xFFFF4FA3)else Color.White)}
+  Column(Modifier.align(Alignment.BottomStart).padding(19.dp)){Text("ПРЕМЬЕРА • КИНОТЕАТР",color=Color(0xFFFF8AC4),fontSize=9.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp);Text(f.title,color=Color.White,fontSize=24.sp,fontWeight=FontWeight.Black,maxLines=2,overflow=TextOverflow.Ellipsis);Spacer(Modifier.height(11.dp));Button(onClick=onOpen,colors=ButtonDefaults.buttonColors(containerColor=Color(0xFFFF4FA3)),shape=RoundedCornerShape(14.dp)){Icon(Icons.Default.PlayArrow,null);Spacer(Modifier.width(5.dp));Text("Смотреть",fontWeight=FontWeight.Bold)}}
+ }
+}
+@Composable private fun GenreStrip(selected:String,onSelect:(String)->Unit){Column{SectionTitle("Выбери настроение","Жанры и категории");LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){items(listOf("Все","Боевики","Комедии","Драмы","Фантастика","Ужасы","Триллеры")){g->val active=g==selected;Surface(onClick={onSelect(g)},shape=RoundedCornerShape(50),color=if(active)Color(0xFF9B4DFF)else Color(0x99231B34),border=BorderStroke(1.dp,if(active)Color(0xFFBD83FF)else Color(0xFF453452))){Text(g,color=Color.White,fontSize=11.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=15.dp,vertical=9.dp))}}}}}
+@Composable private fun PosterCard(f:Film,saved:Boolean,onOpen:()->Unit,onSave:()->Unit,compact:Boolean=false){Column(Modifier.width(if(compact)138.dp else 164.dp).animateContentSize()){Box(Modifier.fillMaxWidth().height(if(compact)195.dp else 225.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF211A32)).clickable(onClick=onOpen)){if(f.poster.isNotBlank())AsyncImage(model=f.poster,contentDescription=f.title,modifier=Modifier.fillMaxSize())else Icon(Icons.Default.Movie,null,tint=Color(0xFFB88AE8),modifier=Modifier.align(Alignment.Center).size(38.dp));Box(Modifier.fillMaxWidth().height(55.dp).align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent,Color(0xCC090711)))));IconButton(onClick=onSave,modifier=Modifier.align(Alignment.TopEnd).padding(4.dp).size(32.dp).clip(CircleShape).background(Color(0xAA171326))){Icon(if(saved)Icons.Default.Favorite else Icons.Default.FavoriteBorder,null,tint=if(saved)Color(0xFFFF4FA3)else Color.White,modifier=Modifier.size(17.dp))};Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(29.dp).clip(CircleShape).background(Color(0xFFFF4FA3)),contentAlignment=Alignment.Center){Icon(Icons.Default.PlayArrow,null,tint=Color.White)}};Spacer(Modifier.height(7.dp));Text(f.title,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.Bold,maxLines=2,overflow=TextOverflow.Ellipsis);Text("ФИЛЬМ • PINKFLIX",color=Color(0xFFAA8FC8),fontSize=8.sp,fontWeight=FontWeight.Bold,letterSpacing=1.sp)}}
+@Composable private fun HistoryCard(f:Film,onOpen:()->Unit){Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).clip(RoundedCornerShape(19.dp)).background(Color(0xAA211A32)).clickable(onClick=onOpen).padding(10.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(75.dp,86.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF332344))){if(f.poster.isNotBlank())AsyncImage(model=f.poster,contentDescription=f.title,modifier=Modifier.fillMaxSize());Box(Modifier.align(Alignment.Center).size(31.dp).clip(CircleShape).background(Color(0xDDFF4FA3)),contentAlignment=Alignment.Center){Icon(Icons.Default.PlayArrow,null,tint=Color.White)}};Spacer(Modifier.width(13.dp));Column(Modifier.weight(1f)){Text("ПОСЛЕДНИЙ ПРОСМОТР",color=Color(0xFFFF75B7),fontSize=8.sp,fontWeight=FontWeight.Black);Text(f.title,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.Bold,maxLines=2);Text("Продолжить  ›",color=Color(0xFFC9A7F0),fontSize=11.sp)}}}
+@Composable private fun FilmRowCard(f:Film,saved:Boolean,onOpen:()->Unit,onSave:()->Unit){Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xAA211A32)).clickable(onClick=onOpen).padding(9.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(84.dp,110.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF30213F))){if(f.poster.isNotBlank())AsyncImage(model=f.poster,contentDescription=f.title,modifier=Modifier.fillMaxSize())else Icon(Icons.Default.Movie,null,tint=Color(0xFFB88AE8),modifier=Modifier.align(Alignment.Center))};Spacer(Modifier.width(13.dp));Column(Modifier.weight(1f)){Text(f.title,color=Color.White,fontSize=13.sp,fontWeight=FontWeight.Bold,maxLines=3,overflow=TextOverflow.Ellipsis);Text("ФИЛЬМ • PINKFLIX",color=Color(0xFFFF75B7),fontSize=8.sp,fontWeight=FontWeight.Black);Spacer(Modifier.height(8.dp));Text("Открыть просмотр  ›",color=Color(0xFFB9A7CE),fontSize=10.sp)};IconButton(onClick=onSave){Icon(if(saved)Icons.Default.Favorite else Icons.Default.FavoriteBorder,null,tint=if(saved)Color(0xFFFF4FA3)else Color(0xFFAA9ABF))}}}
+@Composable private fun EmptyPanel(title:String,subtitle:String,onRetry:(()->Unit)?=null){Column(Modifier.fillMaxWidth().padding(32.dp),horizontalAlignment=Alignment.CenterHorizontally){Box(Modifier.size(65.dp).clip(RoundedCornerShape(22.dp)).background(Color(0xFF241A36)),contentAlignment=Alignment.Center){Icon(Icons.Default.Movie,null,tint=Color(0xFFB66BFF),modifier=Modifier.size(31.dp))};Spacer(Modifier.height(13.dp));Text(title,color=Color.White,fontSize=15.sp,fontWeight=FontWeight.Bold,textAlign=TextAlign.Center);Text(subtitle,color=Color(0xFFAA9ABF),fontSize=11.sp,textAlign=TextAlign.Center);if(onRetry!=null){Spacer(Modifier.height(12.dp));Button(onClick=onRetry,colors=ButtonDefaults.buttonColors(containerColor=Color(0xFF9B4DFF)),shape=RoundedCornerShape(13.dp)){Text("Повторить")}}}}
+@Composable private fun InfoPanel(label:String,value:String){Row(Modifier.fillMaxWidth().padding(vertical=5.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xAA211A32)).padding(15.dp)){Text(label,color=Color(0xFFB7A0D1),modifier=Modifier.weight(1f),fontSize=12.sp);Text(value,color=Color.White,fontSize=12.sp,fontWeight=FontWeight.SemiBold)}}
