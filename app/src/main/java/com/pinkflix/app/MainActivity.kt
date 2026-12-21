@@ -205,11 +205,14 @@ private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withConte
         .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.7,en;q=0.6")
         .timeout(30000).followRedirects(true).get()
 
-    val pageUri = java.net.URI(filmUrl)
-    val pageHost = pageUri.host?.lowercase().orEmpty()
+    val pageHost = java.net.URI(filmUrl).host?.lowercase().orEmpty()
     val candidates = LinkedHashMap<String, Int>()
+    val socialHosts = setOf("vk.com", "www.vk.com", "m.vk.com", "ok.ru", "www.ok.ru",
+        "facebook.com", "www.facebook.com", "youtube.com", "www.youtube.com",
+        "t.me", "telegram.me", "instagram.com", "www.instagram.com")
+    val forbiddenPaths = listOf("/login", "/feed", "/groups", "/club", "/id", "/join", "/registration")
 
-    fun addCandidate(rawValue: String, base: String, score: Int) {
+    fun addCandidate(rawValue: String, base: String, score: Int, explicitPlayer: Boolean) {
         val raw = rawValue.trim().replace("&amp;", "&").replace("\\/", "/")
             .trim('"', '\'', '(', ')', '[', ']', ',')
         if (raw.isBlank() || raw.startsWith("javascript:", true) ||
@@ -218,12 +221,28 @@ private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withConte
         if (!(absolute.startsWith("https://", true) || absolute.startsWith("http://", true)) || isAdUrl(absolute)) return
         val uri = runCatching { java.net.URI(absolute) }.getOrNull() ?: return
         val host = uri.host?.lowercase().orEmpty()
+        val path = uri.path?.lowercase().orEmpty()
         if (host.isBlank() || host == pageHost) return
+
+        // Never treat a social-network homepage/profile/community as a movie player.
+        if (host in socialHosts) {
+            val validVkEmbed = host.endsWith("vk.com") &&
+                (path.endsWith("/video_ext.php") || path.startsWith("/video"))
+            if (!validVkEmbed) return
+        }
+        if (forbiddenPaths.any { path == it || path.startsWith("$it/") }) return
+
+        val playerPath = listOf("/embed", "/player", "/video", "/stream", "/iframe", "video_ext.php")
+            .any { path.contains(it) }
+        val playerHost = listOf("nextembed", "kodik", "alloha", "collaps", "videocdn", "hdvb", "bazon")
+            .any { host.contains(it) }
+        // Generic navigation links are not sources. A candidate must have an explicit player signal.
+        if (!explicitPlayer && !playerPath && !playerHost) return
         val clean = uri.toASCIIString()
-        candidates[clean] = maxOf(candidates[clean] ?: Int.MIN_VALUE, score)
+        candidates[clean] = maxOf(candidates[clean] ?: Int.MIN_VALUE, score + if (playerPath || playerHost) 40 else 0)
     }
 
-    // Standard and lazy-loaded player frames.
+    // Only actual frame/media elements are accepted without additional heuristics.
     val frameSelectors = listOf(
         "iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-original]",
         "video source[src]", "video[src]", "object[data]"
@@ -232,49 +251,45 @@ private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withConte
         val raw = listOf("src", "data-src", "data-lazy-src", "data-original", "data")
             .firstNotNullOfOrNull { key -> element.attr(key).takeIf { it.isNotBlank() } } ?: continue
         val hint = (element.attr("id") + " " + element.attr("class") + " " + raw).lowercase()
-        val score = 140 + (if ("player" in hint || "video" in hint || "embed" in hint) 30 else 0)
-        addCandidate(raw, filmUrl, score)
+        val explicit = listOf("player", "video", "embed", "film", "serial", "stream")
+            .any { hint.contains(it) }
+        addCandidate(raw, filmUrl, if (explicit) 160 else 110, explicit)
     }
 
-    // Alternative player tabs are often stored in data-* attributes or links,
-    // and are not represented by an iframe until the user selects the tab.
-    val alternateSelectors = listOf(
-        "[data-player]", "[data-embed]", "[data-video]", "[data-url]",
-        "a[href]", "button[onclick]", "[onclick]"
-    )
-    for (selector in alternateSelectors) for (element in doc.select(selector)) {
-        val attrs = listOf("data-player", "data-embed", "data-video", "data-url", "href", "onclick")
+    // Alternative player tabs: inspect only controls explicitly identified as player controls.
+    val alternateSelectors = listOf("[data-player]", "[data-embed]", "[data-video]", "[data-url]", "[data-src]")
+    for (element in doc.select(alternateSelectors.joinToString(","))) {
         val hint = (element.text() + " " + element.attr("id") + " " +
             element.attr("class") + " " + element.attributes().toString()).lowercase()
-        val looksLikePlayer = listOf("плеер", "player", "смотреть", "видео", "online", "embed", "video")
+        val explicit = listOf("плеер", "player", "смотреть", "видео", "online", "embed", "video")
             .any { hint.contains(it) }
-        for (key in attrs) {
+        if (!explicit) continue
+        for (key in listOf("data-player", "data-embed", "data-video", "data-url", "data-src")) {
             val value = element.attr(key)
             if (value.isBlank()) continue
-            val urlMatches = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
+            val matches = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
                 .findAll(value)
-            for (match in urlMatches) addCandidate(match.value, filmUrl, if (looksLikePlayer) 125 else 55)
-            if (key != "onclick" && (value.startsWith("http", true) || value.startsWith("//") || value.startsWith("/"))) {
-                addCandidate(value, filmUrl, if (looksLikePlayer) 125 else 55)
+            for (match in matches) addCandidate(match.value, filmUrl, 150, true)
+            if (value.startsWith("http", true) || value.startsWith("//") || value.startsWith("/")) {
+                addCandidate(value, filmUrl, 150, true)
             }
         }
     }
 
-    // Some sites keep the second/third player URL only inside inline scripts.
+    // Inline scripts are accepted only when the URL itself identifies a player service/path.
     val scriptUrlPattern = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
     for (script in doc.select("script:not([src])")) {
         val scriptText = script.data().ifBlank { script.html() }
         for (match in scriptUrlPattern.findAll(scriptText)) {
             val value = match.value
             val lower = value.lowercase()
-            if (listOf("player", "embed", "video", "stream", "nextembed", "alloha", "kodik", "collaps")
-                    .any { lower.contains(it) }) {
-                addCandidate(value, filmUrl, 95)
-            }
+            val explicit = listOf("player", "embed", "video", "stream", "nextembed", "alloha", "kodik", "collaps")
+                .any { lower.contains(it) }
+            if (explicit) addCandidate(value, filmUrl, 90, true)
         }
     }
 
-    candidates.entries.sortedByDescending { it.value }.map { it.key }.take(12)
+    candidates.entries.sortedByDescending { it.value }.map { it.key }.distinct().take(8)
 }
 class MainActivity : ComponentActivity() {
  @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
