@@ -199,25 +199,83 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
 
 private suspend fun resolvePlayerUrls(filmUrl: String): List<String> = withContext(Dispatchers.IO) {
     val doc = Jsoup.connect(filmUrl)
-        .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
-        .referrer(LORD_FILM).timeout(25000).followRedirects(true).get()
+        .userAgent("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+        .referrer(LORD_FILM)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.7,en;q=0.6")
+        .timeout(30000).followRedirects(true).get()
+
+    val pageUri = java.net.URI(filmUrl)
+    val pageHost = pageUri.host?.lowercase().orEmpty()
     val candidates = LinkedHashMap<String, Int>()
-    val selectors = listOf("iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-original]", "video source[src]", "video[src]")
-    for (selector in selectors) for (element in doc.select(selector)) {
-        val key = listOf("src", "data-src", "data-lazy-src", "data-original").firstOrNull { element.attr(it).isNotBlank() } ?: continue
-        val absolute = runCatching { java.net.URI(filmUrl).resolve(element.attr(key).trim()).toString() }.getOrDefault("")
-        if (!(absolute.startsWith("https://") || absolute.startsWith("http://")) || isAdUrl(absolute)) continue
-        val host = runCatching { Uri.parse(absolute).host.orEmpty().lowercase() }.getOrDefault("")
-        if (host.isBlank() || host == Uri.parse(filmUrl).host?.lowercase()) continue
-        val hint = (element.attr("id") + " " + element.attr("class") + " " + absolute).lowercase()
-        val score = (if (hint.contains("player") || hint.contains("video") || hint.contains("embed")) 100 else 0) +
-            (if ((element.attr("width").toIntOrNull() ?: 0) >= 300 || (element.attr("height").toIntOrNull() ?: 0) >= 200) 20 else 0) +
-            (if (absolute.startsWith("https://")) 5 else 0)
-        candidates[absolute] = maxOf(candidates[absolute] ?: Int.MIN_VALUE, score)
+
+    fun addCandidate(rawValue: String, base: String, score: Int) {
+        val raw = rawValue.trim().replace("&amp;", "&").replace("\\/", "/")
+            .trim('"', '\'', '(', ')', '[', ']', ',')
+        if (raw.isBlank() || raw.startsWith("javascript:", true) ||
+            raw.startsWith("data:", true) || isAdUrl(raw)) return
+        val absolute = runCatching { java.net.URI(base).resolve(raw).toString() }.getOrDefault("")
+        if (!(absolute.startsWith("https://", true) || absolute.startsWith("http://", true)) || isAdUrl(absolute)) return
+        val uri = runCatching { java.net.URI(absolute) }.getOrNull() ?: return
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank() || host == pageHost) return
+        val clean = uri.toASCIIString()
+        candidates[clean] = maxOf(candidates[clean] ?: Int.MIN_VALUE, score)
     }
+
+    // Standard and lazy-loaded player frames.
+    val frameSelectors = listOf(
+        "iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-original]",
+        "video source[src]", "video[src]", "object[data]"
+    )
+    for (selector in frameSelectors) for (element in doc.select(selector)) {
+        val raw = listOf("src", "data-src", "data-lazy-src", "data-original", "data")
+            .firstNotNullOfOrNull { key -> element.attr(key).takeIf { it.isNotBlank() } } ?: continue
+        val hint = (element.attr("id") + " " + element.attr("class") + " " + raw).lowercase()
+        val score = 140 + (if ("player" in hint || "video" in hint || "embed" in hint) 30 else 0)
+        addCandidate(raw, filmUrl, score)
+    }
+
+    // Alternative player tabs are often stored in data-* attributes or links,
+    // and are not represented by an iframe until the user selects the tab.
+    val alternateSelectors = listOf(
+        "[data-player]", "[data-embed]", "[data-video]", "[data-url]",
+        "a[href]", "button[onclick]", "[onclick]"
+    )
+    for (selector in alternateSelectors) for (element in doc.select(selector)) {
+        val attrs = listOf("data-player", "data-embed", "data-video", "data-url", "href", "onclick")
+        val hint = (element.text() + " " + element.attr("id") + " " +
+            element.attr("class") + " " + element.attributes().toString()).lowercase()
+        val looksLikePlayer = listOf("плеер", "player", "смотреть", "видео", "online", "embed", "video")
+            .any { hint.contains(it) }
+        for (key in attrs) {
+            val value = element.attr(key)
+            if (value.isBlank()) continue
+            val urlMatches = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
+                .findAll(value)
+            for (match in urlMatches) addCandidate(match.value, filmUrl, if (looksLikePlayer) 125 else 55)
+            if (key != "onclick" && (value.startsWith("http", true) || value.startsWith("//") || value.startsWith("/"))) {
+                addCandidate(value, filmUrl, if (looksLikePlayer) 125 else 55)
+            }
+        }
+    }
+
+    // Some sites keep the second/third player URL only inside inline scripts.
+    val scriptUrlPattern = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
+    for (script in doc.select("script:not([src])")) {
+        val scriptText = script.data().ifBlank { script.html() }
+        for (match in scriptUrlPattern.findAll(scriptText)) {
+            val value = match.value
+            val lower = value.lowercase()
+            if (listOf("player", "embed", "video", "stream", "nextembed", "alloha", "kodik", "collaps")
+                    .any { lower.contains(it) }) {
+                addCandidate(value, filmUrl, 95)
+            }
+        }
+    }
+
     candidates.entries.sortedByDescending { it.value }.map { it.key }.take(12)
 }
-
 class MainActivity : ComponentActivity() {
  @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
  @SuppressLint("SetJavaScriptEnabled")
@@ -393,6 +451,13 @@ class MainActivity : ComponentActivity() {
           webChromeClient=WebChromeClient()
           webViewClient=object:WebViewClient(){
            override fun onReceivedError(view:WebView,request:WebResourceRequest,err:WebResourceError){super.onReceivedError(view,request,err);if(request.isForMainFrame)scope.launch{if(playerIndex<playerUrls.lastIndex)playerIndex++ else playerError="Не удалось открыть найденные видеоплееры. Возможно, видеохостинг временно недоступен."}}
+           override fun onReceivedHttpError(view:WebView,request:WebResourceRequest,response:WebResourceResponse){
+            super.onReceivedHttpError(view,request,response)
+            if(request.isForMainFrame && response.statusCode>=400) scope.launch {
+             if(playerIndex<playerUrls.lastIndex) playerIndex++
+             else playerError="Видеохостинг отклонил запрос (HTTP "+response.statusCode+"). Попробуйте другой источник или повторите позже."
+            }
+           }
            override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse?=if(isAdUrl(request.url.toString()))WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(ByteArray(0)))else super.shouldInterceptRequest(view,request)
            override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest)=request.url.scheme !in listOf("http","https")
           }
