@@ -178,9 +178,12 @@ private suspend fun loadFilms(search: String): List<Film> = withContext(Dispatch
             if (uri.scheme !in listOf("http", "https") || uri.host?.lowercase() !in allowedHosts) continue
             if (uri.path.isNullOrBlank() || uri.path == "/" || href.contains("do=search") || href.contains("#")) continue
             val img = a.selectFirst("img") ?: a.parent()?.selectFirst("img") ?: a.parent()?.parent()?.selectFirst("img")
+            val titleContainer = a.parents().firstOrNull { it.select("h1,h2,h3,.movie-title,.shortstory-title,.title").isNotEmpty() }
+            val headingTitle = titleContainer?.selectFirst("h1,h2,h3,.movie-title,.shortstory-title,.title")?.text().orEmpty()
             val title = (a.attr("title").ifBlank { a.attr("data-title") }
-                .ifBlank { img?.attr("alt").orEmpty() }.ifBlank { a.text() }
-                .ifBlank { a.parent()?.text().orEmpty() }).replace(Regex("\\s+"), " ").trim()
+                .ifBlank { headingTitle }.ifBlank { img?.attr("alt").orEmpty() }
+                .ifBlank { a.text() }.ifBlank { a.parent()?.text().orEmpty() })
+                .replace(Regex("\\s+"), " ").trim()
             val poster = img?.let { image ->
                 val raw = listOf("data-src", "data-original", "data-lazy-src", "src").firstNotNullOfOrNull { key ->
                     image.attr(key).takeIf { value -> value.isNotBlank() }
@@ -275,42 +278,45 @@ private suspend fun resolvePlayerUrls(filmUrl: String, filmTitle: String): List<
         parsePlayerPage(doc, filmUrl, filmUrl, "LordFilm", 160)
     }
 
-    // Second source: search KinoGo by the film title, then inspect the matching result's player.
-    // If Cloudflare or the site's markup prevents extraction, expose its search page as a manual fallback.
+    // Second source: search KinoGo, but only accept a verified movie detail page.
+    // Never load the generic search/home page as if it were a video player.
     val kinogoBase = "https://kinogo.online/"
     val kinogoSearch = kinogoBase + "?do=search&subaction=search&story=" +
         java.net.URLEncoder.encode(filmTitle, "UTF-8")
-    var kinogoPageFound = false
     runCatching {
         val searchDoc = Jsoup.connect(kinogoSearch).userAgent(userAgent).referrer(kinogoBase)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .timeout(20000).followRedirects(true).get()
-        val normalizedTitle = filmTitle.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-        val resultLinks = searchDoc.select(".shortstory a[href], .shortstory-title a[href], article a[href], .movie-item a[href], .th-item a[href], a[href]")
+        fun normalize(value: String) = value.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        val normalizedTitle = normalize(filmTitle)
+        val wantedWords = normalizedTitle.split(" ").filter { it.length > 2 }.toSet()
+        val resultLinks = searchDoc.select(".shortstory a[href], .shortstory-title a[href], article a[href], .movie-item a[href], .th-item a[href], .poster a[href], a[href]")
         val matching = resultLinks.mapNotNull { link ->
             val href = link.absUrl("href")
-            val title = (link.attr("title").ifBlank { link.text() }.ifBlank { link.selectFirst("img")?.attr("alt").orEmpty() })
-                .lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
             val uri = runCatching { java.net.URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (uri.host?.lowercase() != "kinogo.online" || uri.path.isNullOrBlank() || uri.path == "/" ||
-                href.contains("do=search") || title.length < 3) return@mapNotNull null
-            val score = if (title == normalizedTitle) 100 else if (title.contains(normalizedTitle) || normalizedTitle.contains(title)) 70 else {
-                val words = normalizedTitle.split(" ").filter { it.length > 2 }.toSet()
-                if (words.isEmpty()) 0 else (words.intersect(title.split(" ").toSet()).size * 100 / words.size)
-            }
-            if (score >= 55) href to score else null
+            if (uri.host?.lowercase() !in setOf("kinogo.online", "www.kinogo.online") ||
+                uri.path.isNullOrBlank() || uri.path == "/" || href.contains("do=search") || href.contains("#")) return@mapNotNull null
+            val card = link.parents().firstOrNull { it.select("h1,h2,h3,.title,.shortstory-title,.movie-title,img").isNotEmpty() }
+            val imageTitle = (link.selectFirst("img") ?: card?.selectFirst("img"))?.attr("alt").orEmpty()
+            val heading = card?.selectFirst("h1,h2,h3,.title,.shortstory-title,.movie-title")?.text().orEmpty()
+            val rawTitle = link.attr("title").ifBlank { heading }.ifBlank { imageTitle }.ifBlank { link.text() }
+            val normalized = normalize(rawTitle)
+            if (normalized.length < 3) return@mapNotNull null
+            val words = normalized.split(" ").filter { it.length > 2 }.toSet()
+            val score = if (normalized == normalizedTitle) 100 else if (normalized.contains(normalizedTitle) || normalizedTitle.contains(normalized)) 85
+                else if (wantedWords.isEmpty()) 0 else (wantedWords.intersect(words).size * 100 / wantedWords.size)
+            if (score >= 65) href to score else null
         }.distinctBy { it.first }.sortedByDescending { it.second }.take(3)
         for ((movieUrl, score) in matching) {
             val movieDoc = Jsoup.connect(movieUrl).userAgent(userAgent).referrer(kinogoBase)
                 .timeout(20000).followRedirects(true).get()
+            val before = candidates.size
             parsePlayerPage(movieDoc, movieUrl, movieUrl, "KinoGo", 170 + score)
-            kinogoPageFound = true
+            if (candidates.size == before) {
+                // A matched movie page without an extractable embed is not advertised as a player.
+            }
         }
-    }
-    // A real KinoGo search page remains available if direct parsing is blocked by its anti-bot layer.
-    if (!kinogoPageFound) {
-        val fallback = PlayerSource(kinogoSearch, kinogoBase, "KinoGo • поиск", -100)
-        candidates.putIfAbsent(fallback.url, fallback)
     }
 
     candidates.values.sortedByDescending { it.score }.distinctBy { it.url }.take(10)
