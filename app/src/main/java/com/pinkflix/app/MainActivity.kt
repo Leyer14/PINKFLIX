@@ -219,7 +219,13 @@ private suspend fun resolvePlayerUrls(filmUrl: String, filmTitle: String): List<
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path?.lowercase().orEmpty()
         val baseHost = runCatching { java.net.URI(base).host?.lowercase().orEmpty() }.getOrDefault("")
-        if (host.isBlank() || host == baseHost) return
+        if (host.isBlank()) return
+        // Some mirrors host their player on the same domain as the movie page.
+        // Permit same-host URLs only when the path or explicit markup identifies a player.
+        val sameHostPlayer = host == baseHost &&
+            (listOf("/embed", "/player", "/video", "/stream", "/iframe", "video_ext.php").any { path.contains(it) } ||
+             explicitPlayer)
+        if (host == baseHost && !sameHostPlayer) return
         if (host in socialHosts) {
             val validVkEmbed = host.endsWith("vk.com") && (path.endsWith("/video_ext.php") || path.startsWith("/video"))
             if (!validVkEmbed) return
@@ -252,13 +258,13 @@ private suspend fun resolvePlayerUrls(filmUrl: String, filmTitle: String): List<
             for (key in listOf("data-player", "data-embed", "data-video", "data-url", "data-src")) {
                 val value = element.attr(key)
                 if (value.isBlank()) continue
-                val matches = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""").findAll(value)
+                val matches = Regex("""(?i)(https?://[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""").findAll(value)
                 for (match in matches) addCandidate(match.value, pageUrl, referer, label, priority + 50, true)
                 if (value.startsWith("http", true) || value.startsWith("//") || value.startsWith("/"))
                     addCandidate(value, pageUrl, referer, label, priority + 50, true)
             }
         }
-        val scriptPattern = Regex("""(?i)(https?:\\?/\\?/[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
+        val scriptPattern = Regex("""(?i)(https?://[^"'\\s<>]+|//[a-z0-9.-]+\\.[a-z]{2,}/[^"'\\s<>]*)""")
         for (script in html.select("script:not([src])")) {
             val scriptText = script.data().ifBlank { script.html() }
             for (match in scriptPattern.findAll(scriptText)) {
@@ -270,26 +276,41 @@ private suspend fun resolvePlayerUrls(filmUrl: String, filmTitle: String): List<
         }
     }
 
+    // Recover the real movie title from the detail page. Catalog cards can contain
+    // generic labels instead of the actual movie title.
+    var resolvedFilmTitle = filmTitle
     // First source: selected LordFilm page.
     runCatching {
         val doc = Jsoup.connect(filmUrl).userAgent(userAgent).referrer(LORD_FILM)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .timeout(25000).followRedirects(true).get()
-        parsePlayerPage(doc, filmUrl, filmUrl, "LordFilm", 160)
+        parsePlayerPage(doc, doc.location().ifBlank { filmUrl }, filmUrl, "LordFilm", 160)
+        fun usefulTitle(value: String): Boolean {
+            val t = value.lowercase().trim()
+            return t.length in 3..140 && !listOf("поиск фильмов", "поиск фильмов и сериалов",
+                "главная", "смотреть онлайн", "онлайн кинотеатр", "lordfilm").any { t == it || t.startsWith("$it ") }
+        }
+        val h1 = doc.selectFirst("h1")?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        val pageTitle = doc.title().substringBefore("|").substringBefore("—").trim()
+        resolvedFilmTitle = when {
+            usefulTitle(h1) -> h1
+            usefulTitle(pageTitle) -> pageTitle
+            else -> filmTitle
+        }
     }
 
     // Second source: search KinoGo, but only accept a verified movie detail page.
     // Never load the generic search/home page as if it were a video player.
     val kinogoBase = "https://kinogo.online/"
     val kinogoSearch = kinogoBase + "?do=search&subaction=search&story=" +
-        java.net.URLEncoder.encode(filmTitle, "UTF-8")
+        java.net.URLEncoder.encode(resolvedFilmTitle, "UTF-8")
     runCatching {
         val searchDoc = Jsoup.connect(kinogoSearch).userAgent(userAgent).referrer(kinogoBase)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .timeout(20000).followRedirects(true).get()
         fun normalize(value: String) = value.lowercase()
             .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-        val normalizedTitle = normalize(filmTitle)
+        val normalizedTitle = normalize(resolvedFilmTitle)
         val wantedWords = normalizedTitle.split(" ").filter { it.length > 2 }.toSet()
         val resultLinks = searchDoc.select(".shortstory a[href], .shortstory-title a[href], article a[href], .movie-item a[href], .th-item a[href], .poster a[href], a[href]")
         val matching = resultLinks.mapNotNull { link ->
